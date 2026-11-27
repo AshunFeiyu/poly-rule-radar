@@ -1,0 +1,41 @@
+[
+  {
+    "market_id": "7023983",
+    "title": "FAA Nov 13 Ground Stop: Software/Config Error",
+    "side": "NO",
+    "entry_utc": "2026-11-27T11:20:00Z",
+    "entry_price": 0.685,
+    "current_price": 0.76,
+    "status": "REPRICED_TARGET",
+    "status_badge": "closed",
+    "ev_r_txt": "+13.87% (0 bps Maker)",
+    "thesis": "Gamma API returned clarifications=None while Polygon BulletinBoard (ts=1795736701) explicitly disqualified feature-disable & anonymous leaks; repriced +8c in 90m.",
+    "mtm_pnl_pct": 10.95
+  },
+  {
+    "market_id": "4418549",
+    "title": "Will AI solve the Riemann Hypothesis in 2026?",
+    "side": "YES",
+    "entry_utc": "2026-11-27T14:04:00Z",
+    "entry_price": 0.642,
+    "current_price": 0.645,
+    "status": "OPEN",
+    "status_badge": "live",
+    "ev_r_txt": "+21.50% (p=0.78, 0 bps Maker)",
+    "thesis": "Lean FRO + Mathlib verified Alpoge/Claude proof Nov 21; Rules waive Clay Institute review; two-path win (UMA YES or post-IPO quiet period blog Dec 14-31).",
+    "mtm_pnl_pct": 0.47
+  },
+  {
+    "market_id": "6831495",
+    "title": "US x Iran Effective Ceasefire by November 22?",
+    "side": "YES",
+    "entry_utc": "2026-11-27T13:02:00Z",
+    "entry_price": 0.632,
+    "current_price": 0.635,
+    "status": "OPEN",
+    "status_badge": "live",
+    "ev_r_txt": "+13.92%~+17.09% (0 bps BOTH)",
+    "thesis": "10.5c-11.6c structural discount vs sibling 6831496 (by Nov 30) despite sharing Day 1 = Nov 18 IRST window (Day 10/14 zero mainland strikes).",
+    "mtm_pnl_pct": 0.47
+  }
+]

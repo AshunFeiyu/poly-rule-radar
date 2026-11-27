@@ -1,0 +1,325 @@
+"""CLI runner for PolyRuleRadar (scan, demo, watch)."""
+
+import argparse
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List
+
+from .alerts import dispatch_alert, format_bulletin_alert, format_x_post, load_seen, save_seen
+from .dashboard import render_dashboard_html, render_rss_feed
+from .market_data import (
+    curl_json,
+    fetch_clob_book,
+    fetch_top_disputed_markets,
+    GAMMA_BASE,
+    lookup_market_by_qid,
+    parse_json_field,
+)
+from .onchain import (
+    PolygonRPC,
+    SEL_GET_UPDATES,
+    SEL_QUESTIONS,
+    UMA_CTF_ADAPTER,
+    decode_question,
+    decode_updates,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+STATE_DIR = ROOT / "state"
+DIST_DIR = ROOT / "dist"
+SEEN_PATH = STATE_DIR / "seen_events.json"
+LEDGER_PATH = STATE_DIR / "paper_ledger.json"
+SNAPSHOT_PATH = DIST_DIR / "latest_snapshot.json"
+HTML_PATH = DIST_DIR / "index.html"
+RSS_PATH = DIST_DIR / "feed.xml"
+PARENT_DATA_DIR = ROOT.parent / "data"
+
+
+def load_ledger() -> List[Dict[str, Any]]:
+    if LEDGER_PATH.exists():
+        return json.loads(LEDGER_PATH.read_text())
+    return []
+
+
+def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -> List[Dict[str, Any]]:
+    updated = []
+    for row in ledger:
+        item = dict(row)
+        if live_fetch and item.get("status") == "OPEN":
+            try:
+                m = curl_json(f"{GAMMA_BASE}/markets/{item['market_id']}", timeout=12)
+                prices = parse_json_field(m.get("outcomePrices")) or []
+                if len(prices) == 2:
+                    mark = float(prices[0]) if item["side"].upper() == "YES" else float(prices[1])
+                    item["current_price"] = round(mark, 4)
+                    item["mtm_pnl_pct"] = round(((mark - item["entry_price"]) / item["entry_price"]) * 100.0, 2)
+            except Exception:
+                pass
+        else:
+            if item.get("current_price") and item.get("entry_price"):
+                item["mtm_pnl_pct"] = round(
+                    ((item["current_price"] - item["entry_price"]) / item["entry_price"]) * 100.0, 2
+                )
+        updated.append(item)
+    return updated
+
+
+def run_demo() -> Dict[str, Any]:
+    """Build dashboard & sample alert cards offline from verified cached scans."""
+    bscan_path = PARENT_DATA_DIR / "bulletin_blindspots_scan.json"
+    sscan_path = PARENT_DATA_DIR / "structural_arb_scan.json"
+    latest_block = 0
+    bulletin_alerts: List[Dict[str, Any]] = []
+    active_disputes: List[Dict[str, Any]] = []
+
+    if bscan_path.exists():
+        bdata = json.loads(bscan_path.read_text())
+        latest_block = bdata.get("latest_block", 0)
+        for it in bdata.get("official_unresolved", []):
+            g = it.get("gamma") or {}
+            upds = it.get("official_updates") or []
+            if not upds:
+                continue
+            last_u = upds[-1]
+            txt = last_u.get("update", "")
+            if "All markets associated with event" in txt and "will refer to" in txt:
+                continue
+            prices = g.get("prices") or []
+            if len(prices) >= 2 and (float(prices[0]) >= 0.99 or float(prices[0]) <= 0.01):
+                continue
+            clob = it.get("clob") or {}
+            yes_b = clob.get("Yes") or {}
+            no_b = clob.get("No") or {}
+            bulletin_alerts.append(
+                {
+                    "market_id": g.get("id"),
+                    "question": g.get("question") or it["onchain"]["ancillary_head"][:100],
+                    "slug": g.get("slug", ""),
+                    "v24": float(g.get("volume24hr") or 0),
+                    "uma_status": g.get("umaResolutionStatus"),
+                    "fees_enabled": g.get("feesEnabled"),
+                    "gamma_clarifications": g.get("clarifications"),
+                    "api_blindspot": g.get("clarifications") is None,
+                    "yes_bid": yes_b.get("bid"),
+                    "yes_ask": yes_b.get("ask"),
+                    "no_bid": no_b.get("bid"),
+                    "no_ask": no_b.get("ask"),
+                    "update_ts": last_u.get("timestamp", 0),
+                    "update_utc": datetime.fromtimestamp(last_u.get("timestamp", 0), tz=timezone.utc).strftime(
+                        "%Y-%m-%d %H:%M:%SZ"
+                    ),
+                    "update_text": txt,
+                }
+            )
+        bulletin_alerts.sort(key=lambda x: x["v24"], reverse=True)
+
+    if sscan_path.exists():
+        sdata = json.loads(sscan_path.read_text())
+        for d in sdata.get("disputed_candidates", []):
+            active_disputes.append(
+                {
+                    "market_id": d.get("id"),
+                    "question": d.get("question"),
+                    "uma_status": d.get("umaStatus"),
+                    "v24": float(d.get("v24") or 0),
+                    "liq": float(d.get("liq") or 0),
+                    "fees_enabled": d.get("feesEnabled"),
+                    "yes_bid": (d.get("live_yes") or {}).get("bid"),
+                    "yes_ask": (d.get("live_yes") or {}).get("ask"),
+                    "no_bid": (d.get("live_no") or {}).get("bid"),
+                    "no_ask": (d.get("live_no") or {}).get("ask"),
+                }
+            )
+        active_disputes.sort(key=lambda x: x["v24"], reverse=True)
+
+    ledger = update_ledger_marks(load_ledger(), live_fetch=False)
+    snapshot = {
+        "mode": "demo_cached",
+        "scanned_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+        "latest_block": latest_block,
+        "paper_ledger": ledger,
+        "bulletin_alerts": bulletin_alerts,
+        "active_disputes": active_disputes,
+    }
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    SNAPSHOT_PATH.write_text(json.dumps(snapshot, indent=2))
+    HTML_PATH.write_text(render_dashboard_html(snapshot))
+    RSS_PATH.write_text(render_rss_feed(snapshot))
+
+    print(f"[demo] Built dashboard -> {HTML_PATH}")
+    print(f"[demo] Loaded {len(ledger)} ledger entries | {len(bulletin_alerts)} BulletinBoard alerts | {len(active_disputes)} UMA disputes")
+    if bulletin_alerts:
+        print("\n--- SAMPLE TELEGRAM / DISCORD ALERT ---")
+        print(format_bulletin_alert(bulletin_alerts[0]))
+        print("\n--- SAMPLE X / TWITTER POST ---")
+        print(format_x_post(bulletin_alerts[0]))
+    return snapshot
+
+
+def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dict[str, Any]:
+    """Run incremental live Polygon BulletinBoard + UMA dispute scan."""
+    rpc = PolygonRPC()
+    latest_block = rpc.block_number()
+    from_block = max(1, latest_block - lookback_blocks)
+    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block})")
+
+    logs = rpc.get_bulletin_logs(from_block, latest_block, UMA_CTF_ADAPTER)
+    by_qid: Dict[str, List[Dict[str, Any]]] = {}
+    for lg in logs:
+        qid = lg["topics"][1]
+        owner = "0x" + lg["topics"][2][-40:].lower()
+        by_qid.setdefault(qid, []).append({"block": int(lg["blockNumber"], 16), "owner": owner})
+
+    seen = load_seen(SEEN_PATH)
+    bulletin_alerts: List[Dict[str, Any]] = []
+    new_alert_count = 0
+
+    for qid, posts in by_qid.items():
+        try:
+            q_raw = rpc.eth_call(UMA_CTF_ADAPTER, SEL_QUESTIONS + qid[2:].zfill(64))
+            qd = decode_question(q_raw)
+        except Exception:
+            continue
+        if qd["resolved"]:
+            continue
+        creator = qd["creator"]
+        if not any(p["owner"] == creator for p in posts):
+            continue
+        u_raw = rpc.eth_call(UMA_CTF_ADAPTER, SEL_GET_UPDATES + qid[2:].zfill(64) + creator[2:].zfill(64))
+        upds = decode_updates(u_raw)
+        if not upds:
+            continue
+        last_u = upds[-1]
+        txt = last_u["update"]
+        if "All markets associated with event" in txt and "will refer to" in txt:
+            continue
+
+        gm = lookup_market_by_qid(qid) or {}
+        if gm.get("closed"):
+            continue
+        prices = parse_json_field(gm.get("outcomePrices")) or []
+        if len(prices) >= 2 and (float(prices[0]) >= 0.99 or float(prices[0]) <= 0.01):
+            continue
+
+        toks = parse_json_field(gm.get("clobTokenIds")) or []
+        yes_b, no_b = {}, {}
+        if len(toks) == 2:
+            try:
+                yes_b = fetch_clob_book(toks[0])
+                no_b = fetch_clob_book(toks[1])
+            except Exception:
+                pass
+
+        item = {
+            "market_id": gm.get("id"),
+            "question": gm.get("question") or qd["ancillaryData"][:100],
+            "slug": gm.get("slug", ""),
+            "v24": float(gm.get("volume24hr") or 0),
+            "uma_status": gm.get("umaResolutionStatus"),
+            "fees_enabled": gm.get("feesEnabled"),
+            "gamma_clarifications": gm.get("clarifications"),
+            "api_blindspot": gm.get("clarifications") is None,
+            "yes_bid": yes_b.get("bid"),
+            "yes_ask": yes_b.get("ask"),
+            "no_bid": no_b.get("bid"),
+            "no_ask": no_b.get("ask"),
+            "update_ts": last_u["timestamp"],
+            "update_utc": datetime.fromtimestamp(last_u["timestamp"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+            "update_text": txt,
+        }
+        bulletin_alerts.append(item)
+
+        dedup_key = f"{qid}:{last_u['timestamp']}"
+        if dedup_key not in seen:
+            seen[dedup_key] = item["update_utc"]
+            new_alert_count += 1
+            if send_alerts and item["v24"] >= 1000:
+                msg = format_bulletin_alert(item)
+                channels = dispatch_alert(msg)
+                print(f"[NEW ALERT] id={item['market_id']} v24=${item['v24']:,.0f} channels={channels}")
+
+    bulletin_alerts.sort(key=lambda x: x["v24"], reverse=True)
+    save_seen(SEEN_PATH, seen)
+
+    # Active high-volume UMA disputes
+    raw_disputes = fetch_top_disputed_markets(pages=4, limit=100)
+    active_disputes: List[Dict[str, Any]] = []
+    tok_map: Dict[str, Dict[str, Any]] = {}
+    tids = []
+    for m in raw_disputes[:15]:
+        toks = parse_json_field(m.get("clobTokenIds")) or []
+        if len(toks) == 2:
+            tids.extend(toks)
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = {ex.submit(fetch_clob_book, tid): tid for tid in set(tids)}
+        for fut in as_completed(futs):
+            tid = futs[fut]
+            try:
+                tok_map[tid] = fut.result()
+            except Exception:
+                tok_map[tid] = {}
+    for m in raw_disputes[:15]:
+        toks = parse_json_field(m.get("clobTokenIds")) or []
+        yb = tok_map.get(toks[0], {}) if len(toks) == 2 else {}
+        nb = tok_map.get(toks[1], {}) if len(toks) == 2 else {}
+        active_disputes.append(
+            {
+                "market_id": m.get("id"),
+                "question": m.get("question"),
+                "uma_status": m.get("umaResolutionStatus"),
+                "v24": float(m.get("volume24hr") or 0),
+                "liq": float(m.get("liquidityNum") or 0),
+                "fees_enabled": m.get("feesEnabled"),
+                "yes_bid": yb.get("bid"),
+                "yes_ask": yb.get("ask"),
+                "no_bid": nb.get("bid"),
+                "no_ask": nb.get("ask"),
+            }
+        )
+    active_disputes.sort(key=lambda x: x["v24"], reverse=True)
+
+    ledger = update_ledger_marks(load_ledger(), live_fetch=True)
+    LEDGER_PATH.write_text(json.dumps(ledger, indent=2))
+
+    snapshot = {
+        "mode": "live",
+        "scanned_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+        "latest_block": latest_block,
+        "paper_ledger": ledger,
+        "bulletin_alerts": bulletin_alerts,
+        "active_disputes": active_disputes,
+    }
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    SNAPSHOT_PATH.write_text(json.dumps(snapshot, indent=2))
+    HTML_PATH.write_text(render_dashboard_html(snapshot))
+    RSS_PATH.write_text(render_rss_feed(snapshot))
+    print(f"[scan] Done. New alerts={new_alert_count} | BulletinBoard={len(bulletin_alerts)} | Disputes={len(active_disputes)} | Dashboard -> {HTML_PATH}")
+    return snapshot
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="poly-rule-radar", description="Polymarket On-Chain BulletinBoard & UMA Dispute Radar")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("demo", help="Build dashboard & sample alerts offline from cached verified scan")
+    p_scan = sub.add_parser("scan", help="Run live Polygon BulletinBoard & UMA dispute scan")
+    p_scan.add_argument("--lookback", type=int, default=80000, help="Polygon blocks to scan (~80k = ~45h)")
+    p_scan.add_argument("--no-dispatch", action="store_true", help="Do not send Telegram/Discord webhooks")
+    p_watch = sub.add_parser("watch", help="Continuously poll Polygon and dispatch new alerts")
+    p_watch.add_argument("--interval", type=int, default=300, help="Seconds between polls")
+    p_watch.add_argument("--lookback", type=int, default=12000, help="Polygon blocks per poll (~6.5h)")
+    args = ap.parse_args()
+
+    if args.cmd == "demo":
+        run_demo()
+    elif args.cmd == "scan":
+        run_live_scan(lookback_blocks=args.lookback, send_alerts=not args.no_dispatch)
+    elif args.cmd == "watch":
+        while True:
+            try:
+                run_live_scan(lookback_blocks=args.lookback, send_alerts=True)
+            except Exception as e:
+                print(f"[watch] error: {e}")
+            time.sleep(args.interval)

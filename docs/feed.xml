@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>PolyRuleRadar — On-Chain Polygon BulletinBoard &amp; UMA Disputes</title>
+    <link>https://polymarket.com</link>
+    <description>Zero-latency Polygon UmaCtfAdapter clarifications &amp; active UMA disputes (Updated 2026-11-27 14:58:58Z)</description>
+    <item>
+      <title>[BulletinBoard] Will it be confirmed that a software or configuration error caused the FAA&#x27;s nationwide ground stop on November 13? (id=7023983)</title>
+      <link>https://polymarket.com/market/faa-ground-stop-cause-software-or-configuration-error</link>
+      <guid isPermaLink="false">bulletin-7023983-1795736701</guid>
+      <description>API Blindspot=True | Vol24h=$219,997 | YES=0.228/0.245 | Update (2026-11-26 23:45:01Z): Per the rules, “Software or configuration error: a fault in software, or a wrong setting or configuration, in an FAA or contractor system, including one introduced by an update or upgrade.” Further, “A qualifying attribution is a public statement by an authorized representative of the U.S. federal government acting in an official capacity stating that the listed cause caused the ground stop or the outage behind it.” Additionally, “A cause qualifies if it is attributed as a cause of the ground st</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (HIGH) $50 in November? (id=7019067)</title>
+      <link>https://polymarket.com/market/will-xagusd-reach-50-in-november-2026-from-november-13</link>
+      <guid isPermaLink="false">bulletin-7019067-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$500 | YES=0.007/0.015 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Russia invade another country by December 31, 2027? (id=5203112)</title>
+      <link>https://polymarket.com/market/will-russia-invade-another-country-by-december-31-2027</link>
+      <guid isPermaLink="false">bulletin-5203112-1795643025</guid>
+      <description>API Blindspot=True | Vol24h=$338 | YES=0.1/0.11 | Update (2026-11-25 21:43:45Z): This market&#x27;s rules have been updated for clarity. &quot;December 31, 2026&quot; now reflects the date &quot;December 31, 2027&quot;.</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (HIGH) $46 in November? (id=7150974)</title>
+      <link>https://polymarket.com/market/will-xagusd-reach-46-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7150974-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$104 | YES=0.277/0.329 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $36 in November? (id=7122649)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-36-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7122649-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$100 | YES=0.003/0.049 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (HIGH) $48 in November? (id=7122647)</title>
+      <link>https://polymarket.com/market/will-xagusd-reach-48-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7122647-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$23 | YES=0.047/0.102 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $38 in November? (id=6425709)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-38-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-6425709-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$10 | YES=0.015/0.044 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (HIGH) $62 in November? (id=6172731)</title>
+      <link>https://polymarket.com/market/will-xagusd-reach-62-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-6172731-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$3 | YES=0.002/0.02 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $30 in November? (id=7204381)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-30-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7204381-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$2 | YES=0.001/0.055 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $28 in November? (id=7351320)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-28-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7351320-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$2 | YES=0.001/0.058 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Trump rename an ocean by December 31, 2027? (id=5609254)</title>
+      <link>https://polymarket.com/market/will-trump-rename-an-ocean-by-december-31-2027</link>
+      <guid isPermaLink="false">bulletin-5609254-1795643187</guid>
+      <description>API Blindspot=True | Vol24h=$0 | YES=0.12/0.13 | Update (2026-11-25 21:46:27Z): This market&#x27;s rules have been updated for clarity. &quot;December 31, 2026&quot; now reflects the date &quot;December 31, 2027&quot;.</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $34 in November? (id=7150976)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-34-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7150976-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$0 | YES=None/0.058 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (HIGH) $54 in November? (id=6172735)</title>
+      <link>https://polymarket.com/market/will-xagusd-reach-54-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-6172735-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$0 | YES=0.003/0.019 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[BulletinBoard] Will Silver (XAGUSD) hit (LOW) $32 in November? (id=7204380)</title>
+      <link>https://polymarket.com/market/will-xagusd-dip-to-32-in-november-2026</link>
+      <guid isPermaLink="false">bulletin-7204380-1795647376</guid>
+      <description>API Blindspot=True | Vol24h=$0 | YES=None/0.058 | Update (2026-11-25 22:56:16Z): Per the rules, the resolution source for this market is the Pyth 1-minute candle chart for Silver (XAGUSD) at https://pythdata.app/explore/Metal.XAG%2FUSD. Pyth builds these candles from the prices it publishes once per second (its fixed_rate@1000ms feed). 
+
+Only those once-per-second prices, as reflected in the chart’s 1-minute candle “High” and “Low” values, will be considered, at full published precision without rounding. Prices published on any faster Pyth feed, including its real-time, 50-m</description>
+    </item>
+    <item>
+      <title>[UMA DISPUTED] Will it be confirmed that a software or configuration error caused the FAA&#x27;s nationwide ground stop on November 13? (id=7023983)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7023983-disputed</guid>
+      <description>24h Vol=$219,117 | Liq=$40,068 | YES=0.232/0.248 | NO=0.752/0.768</description>
+    </item>
+    <item>
+      <title>[UMA DISPUTED] Will AI solve the Riemann Hypothesis in 2026? (id=4418549)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-4418549-disputed</guid>
+      <description>24h Vol=$56,979 | Liq=$28,230 | YES=0.64/0.65 | NO=0.35/0.36</description>
+    </item>
+    <item>
+      <title>[UMA PROPOSED] AFC Eskilstuna vs. Enkopings SK: O/U 1.5 (id=7022417)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7022417-proposed</guid>
+      <description>24h Vol=$51,180 | Liq=$1,604 | YES=0.58/0.99 | NO=0.01/0.42</description>
+    </item>
+    <item>
+      <title>[UMA DISPUTED] Will Trump speak to Emmanuel Macron by November 30? (id=6440141)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-6440141-disputed</guid>
+      <description>24h Vol=$11,690 | Liq=$23,488 | YES=0.131/0.174 | NO=0.826/0.869</description>
+    </item>
+    <item>
+      <title>[UMA DISPUTED] Will Hamas agree to disarm by December 31? (id=2747434)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-2747434-disputed</guid>
+      <description>24h Vol=$9,661 | Liq=$40,652 | YES=0.042/0.066 | NO=0.934/0.958</description>
+    </item>
+    <item>
+      <title>[UMA DISPUTED] Devin Booker: Assists O/U 5.5 (id=7309517)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7309517-disputed</guid>
+      <description>24h Vol=$9,523 | Liq=$17,649 | YES=0.98/0.997 | NO=0.003/0.02</description>
+    </item>
+    <item>
+      <title>[UMA PROPOSED] AFC Eskilstuna vs. Enkopings SK: O/U 6.5 (id=7022422)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7022422-proposed</guid>
+      <description>24h Vol=$1,609 | Liq=$1,072 | YES=None/0.4 | NO=0.6/None</description>
+    </item>
+    <item>
+      <title>[UMA PROPOSED] AFC Eskilstuna vs. Enkopings SK: O/U 8.5 (id=7022424)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7022424-proposed</guid>
+      <description>24h Vol=$1,213 | Liq=$1,064 | YES=None/0.38 | NO=0.62/None</description>
+    </item>
+    <item>
+      <title>[UMA PROPOSED] AFC Eskilstuna vs. Enkopings SK: O/U 7.5 (id=7022423)</title>
+      <link>https://polymarket.com</link>
+      <guid isPermaLink="false">dispute-7022423-proposed</guid>
+      <description>24h Vol=$1,175 | Liq=$1,349 | YES=None/0.4 | NO=0.6/None</description>
+    </item>
+  </channel>
+</rss>
