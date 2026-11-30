@@ -31,11 +31,25 @@ ROOT = Path(__file__).resolve().parent.parent
 STATE_DIR = ROOT / "state"
 DIST_DIR = ROOT / "dist"
 SEEN_PATH = STATE_DIR / "seen_events.json"
+CURSOR_PATH = STATE_DIR / "cursor.json"
 LEDGER_PATH = STATE_DIR / "paper_ledger.json"
 SNAPSHOT_PATH = DIST_DIR / "latest_snapshot.json"
 HTML_PATH = DIST_DIR / "index.html"
 RSS_PATH = DIST_DIR / "feed.xml"
 PARENT_DATA_DIR = ROOT.parent / "data"
+
+
+def _load_cursor() -> int:
+    if CURSOR_PATH.exists():
+        try:
+            return int(json.loads(CURSOR_PATH.read_text()).get("last_scanned_block", 0))
+        except Exception:
+            return 0
+    return 0
+
+
+def _save_cursor(block_num: int) -> None:
+    save_seen(CURSOR_PATH, {"last_scanned_block": block_num})
 
 
 def load_ledger() -> List[Dict[str, Any]]:
@@ -159,12 +173,17 @@ def run_demo() -> Dict[str, Any]:
     return snapshot
 
 
-def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dict[str, Any]:
-    """Run incremental live Polygon BulletinBoard + UMA dispute scan."""
+def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dict[str, Any]:
+    """Run cursor-backed Polygon BulletinBoard + UMA dispute scan with per-market fault isolation."""
     rpc = PolygonRPC()
     latest_block = rpc.block_number()
-    from_block = max(1, latest_block - lookback_blocks)
-    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block})")
+    cursor_block = _load_cursor()
+    # Use persisted cursor if available (capped to max 120k blocks backfill), else lookback_blocks
+    if cursor_block > 0 and cursor_block < latest_block:
+        from_block = max(1, min(latest_block - lookback_blocks, cursor_block + 1), latest_block - 120000)
+    else:
+        from_block = max(1, latest_block - lookback_blocks)
+    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, cursor={cursor_block})")
 
     logs = rpc.get_bulletin_logs(from_block, latest_block, UMA_CTF_ADAPTER)
     by_qid: Dict[str, List[Dict[str, Any]]] = {}
@@ -175,26 +194,28 @@ def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dic
 
     seen = load_seen(SEEN_PATH)
     bulletin_alerts: List[Dict[str, Any]] = []
-    new_alert_count = 0
+    new_delivered_count = 0
+    failed_markets = 0
 
     for qid, posts in by_qid.items():
         try:
             q_raw = rpc.eth_call(UMA_CTF_ADAPTER, SEL_QUESTIONS + qid[2:].zfill(64))
             qd = decode_question(q_raw)
         except Exception:
+            failed_markets += 1
             continue
         if qd["resolved"]:
             continue
         creator = qd["creator"]
         if not any(p["owner"] == creator for p in posts):
             continue
-        u_raw = rpc.eth_call(UMA_CTF_ADAPTER, SEL_GET_UPDATES + qid[2:].zfill(64) + creator[2:].zfill(64))
-        upds = decode_updates(u_raw)
-        if not upds:
+        try:
+            u_raw = rpc.eth_call(UMA_CTF_ADAPTER, SEL_GET_UPDATES + qid[2:].zfill(64) + creator[2:].zfill(64))
+            upds = decode_updates(u_raw)
+        except Exception:
+            failed_markets += 1
             continue
-        last_u = upds[-1]
-        txt = last_u["update"]
-        if "All markets associated with event" in txt and "will refer to" in txt:
+        if not upds:
             continue
 
         gm = lookup_market_by_qid(qid) or {}
@@ -213,36 +234,50 @@ def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dic
             except Exception:
                 pass
 
-        item = {
-            "market_id": gm.get("id"),
-            "question": gm.get("question") or qd["ancillaryData"][:100],
-            "slug": gm.get("slug", ""),
-            "v24": float(gm.get("volume24hr") or 0),
-            "uma_status": gm.get("umaResolutionStatus"),
-            "fees_enabled": gm.get("feesEnabled"),
-            "gamma_clarifications": gm.get("clarifications"),
-            "api_blindspot": gm.get("clarifications") is None,
-            "yes_bid": yes_b.get("bid"),
-            "yes_ask": yes_b.get("ask"),
-            "no_bid": no_b.get("bid"),
-            "no_ask": no_b.get("ask"),
-            "update_ts": last_u["timestamp"],
-            "update_utc": datetime.fromtimestamp(last_u["timestamp"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
-            "update_text": txt,
-        }
-        bulletin_alerts.append(item)
+        # P1 #16 fix: Process ALL updates for this questionID (never silently drop earlier updates!)
+        for upd in upds:
+            txt = upd["update"]
+            if "All markets associated with event" in txt and "will refer to" in txt:
+                continue
+            item = {
+                "market_id": gm.get("id"),
+                "question": gm.get("question") or qd["ancillaryData"][:100],
+                "slug": gm.get("slug", ""),
+                "v24": float(gm.get("volume24hr") or 0),
+                "uma_status": gm.get("umaResolutionStatus"),
+                "fees_enabled": gm.get("feesEnabled"),
+                "gamma_clarifications": gm.get("clarifications"),
+                "api_blindspot": (gm.get("clarifications") is None) if gm else None,
+                "yes_bid": yes_b.get("bid"),
+                "yes_ask": yes_b.get("ask"),
+                "no_bid": no_b.get("bid"),
+                "no_ask": no_b.get("ask"),
+                "update_ts": upd["timestamp"],
+                "update_utc": datetime.fromtimestamp(upd["timestamp"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
+                "update_text": txt,
+            }
+            bulletin_alerts.append(item)
 
-        dedup_key = f"{qid}:{last_u['timestamp']}"
-        if dedup_key not in seen:
-            seen[dedup_key] = item["update_utc"]
-            new_alert_count += 1
-            if send_alerts and item["v24"] >= 1000:
+            # P1 #15 fix: Separate discovered vs delivered; ONLY mark delivered when webhook confirms success!
+            dedup_key = f"{qid}:{upd['timestamp']}"
+            rec = seen.get(dedup_key)
+            if not isinstance(rec, dict):
+                rec = {"discovered_utc": item["update_utc"], "delivered": []}
+            if send_alerts and item["v24"] >= 1000 and not rec.get("delivered"):
                 msg = format_bulletin_alert(item)
-                channels = dispatch_alert(msg)
-                print(f"[NEW ALERT] id={item['market_id']} v24=${item['v24']:,.0f} channels={channels}")
+                res = dispatch_alert(msg)
+                if res["delivered"]:
+                    rec["delivered"] = sorted(set(rec.get("delivered", []) + res["delivered"]))
+                    new_delivered_count += 1
+                    print(f"[DELIVERED] id={item['market_id']} v24=${item['v24']:,.0f} channels={res['delivered']}")
+                if res["failed"]:
+                    print(f"[WARN DELIVERY FAILED] id={item['market_id']} failed={res['failed']} (will retry next scan)")
+            seen[dedup_key] = rec
 
-    bulletin_alerts.sort(key=lambda x: x["v24"], reverse=True)
+    bulletin_alerts.sort(key=lambda x: (x["v24"], x["update_ts"]), reverse=True)
     save_seen(SEEN_PATH, seen)
+    if failed_markets == 0:
+        _save_cursor(latest_block)
 
     # Active high-volume UMA disputes
     raw_disputes = fetch_top_disputed_markets(pages=4, limit=100)
@@ -288,6 +323,8 @@ def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dic
         "mode": "live",
         "scanned_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
         "latest_block": latest_block,
+        "scan_complete": failed_markets == 0,
+        "failed_markets": failed_markets,
         "paper_ledger": ledger,
         "bulletin_alerts": bulletin_alerts,
         "active_disputes": active_disputes,
@@ -296,7 +333,7 @@ def run_live_scan(lookback_blocks: int = 50000, send_alerts: bool = True) -> Dic
     SNAPSHOT_PATH.write_text(json.dumps(snapshot, indent=2))
     HTML_PATH.write_text(render_dashboard_html(snapshot))
     RSS_PATH.write_text(render_rss_feed(snapshot))
-    print(f"[scan] Done. New alerts={new_alert_count} | BulletinBoard={len(bulletin_alerts)} | Disputes={len(active_disputes)} | Dashboard -> {HTML_PATH}")
+    print(f"[scan] Done. Delivered={new_delivered_count} | FailedMkts={failed_markets} | BulletinBoard={len(bulletin_alerts)} | Disputes={len(active_disputes)} | Dashboard -> {HTML_PATH}")
     return snapshot
 
 

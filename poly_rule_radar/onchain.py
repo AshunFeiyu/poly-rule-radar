@@ -55,10 +55,14 @@ def _keccak_f1600(state: List[List[int]]) -> None:
 def keccak256(data: bytes) -> bytes:
     rate = 136
     padded = bytearray(data)
-    padded.append(0x01)
-    while len(padded) % rate != rate - 1:
-        padded.append(0x00)
-    padded.append(0x80)
+    # Keccak-256 pad10*1: if 1 byte remains in block (len % 136 == 135), combine 0x01 | 0x80 = 0x81
+    if len(padded) % rate == rate - 1:
+        padded.append(0x81)
+    else:
+        padded.append(0x01)
+        while len(padded) % rate != rate - 1:
+            padded.append(0x00)
+        padded.append(0x80)
     state = [[0] * 5 for _ in range(5)]
     for i in range(0, len(padded), rate):
         block = padded[i : i + rate]
@@ -145,23 +149,44 @@ class PolygonRPC:
         return logs
 
 
+MAX_ABI_BYTES = 65536
+MAX_ABI_UPDATES = 256
+
+
 def decode_bytes_data(hex_data: str) -> str:
-    raw = bytes.fromhex(hex_data[2:])
+    if not hex_data:
+        return ""
+    body = hex_data[2:] if hex_data.startswith("0x") else hex_data
+    if len(body) % 2 != 0:
+        return ""
+    try:
+        raw = bytes.fromhex(body)
+    except ValueError:
+        return ""
     if len(raw) < 64:
         return ""
     off = int.from_bytes(raw[0:32], "big")
+    if off > len(raw) - 32:
+        return ""
     length = int.from_bytes(raw[off : off + 32], "big")
+    if length > MAX_ABI_BYTES or off + 32 + length > len(raw):
+        return ""
     return raw[off + 32 : off + 32 + length].decode("utf-8", errors="replace")
 
 
 def decode_question(raw: bytes) -> Dict[str, Any]:
+    if len(raw) < 12 * 32:
+        raise ValueError(f"Truncated questions() ABI output: {len(raw)} bytes")
     words = [int.from_bytes(raw[i * 32 : (i + 1) * 32], "big") for i in range(12)]
     req_ts, reward, bond, liveness, manual_ts = words[0:5]
     resolved, paused, reset, refund = [bool(w) for w in words[5:9]]
     creator = "0x" + raw[10 * 32 + 12 : 11 * 32].hex()
     off = words[11]
-    alen = int.from_bytes(raw[off : off + 32], "big")
-    adata = raw[off + 32 : off + 32 + alen].decode("utf-8", errors="replace")
+    adata = ""
+    if off <= len(raw) - 32:
+        alen = int.from_bytes(raw[off : off + 32], "big")
+        if alen <= MAX_ABI_BYTES and off + 32 + alen <= len(raw):
+            adata = raw[off + 32 : off + 32 + alen].decode("utf-8", errors="replace")
     return {
         "requestTimestamp": req_ts,
         "reward": reward,
@@ -181,16 +206,26 @@ def decode_updates(raw: bytes) -> List[Dict[str, Any]]:
     if len(raw) < 64:
         return []
     arr_off = int.from_bytes(raw[0:32], "big")
-    n = int.from_bytes(raw[arr_off : arr_off + 32], "big")
+    if arr_off > len(raw) - 32:
+        return []
+    n = min(int.from_bytes(raw[arr_off : arr_off + 32], "big"), MAX_ABI_UPDATES)
     base = arr_off + 32
     items: List[Dict[str, Any]] = []
     for i in range(n):
+        if base + (i + 1) * 32 > len(raw):
+            break
         elem_rel = int.from_bytes(raw[base + i * 32 : base + (i + 1) * 32], "big")
         ep = base + elem_rel
+        if ep + 64 > len(raw):
+            continue
         ts = int.from_bytes(raw[ep : ep + 32], "big")
         upd_rel = int.from_bytes(raw[ep + 32 : ep + 64], "big")
         up = ep + upd_rel
+        if up + 32 > len(raw):
+            continue
         ulen = int.from_bytes(raw[up : up + 32], "big")
+        if ulen > MAX_ABI_BYTES or up + 32 + ulen > len(raw):
+            continue
         ubytes = raw[up + 32 : up + 32 + ulen]
         items.append({"timestamp": ts, "update": ubytes.decode("utf-8", errors="replace")})
     return items

@@ -1,28 +1,45 @@
-"""Multi-channel alert formatter & dispatcher (Telegram, Discord, X-ready cards) with dedup."""
+"""Hardened multi-channel alert formatter & dispatcher with HTTP/business delivery verification & atomic state."""
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 
-def load_seen(path: Path) -> Dict[str, str]:
+def load_seen(path: Path) -> Dict[str, Any]:
     if path.exists():
         try:
-            return json.loads(path.read_text())
+            data = json.loads(path.read_text())
+            if isinstance(data, dict):
+                return data
         except Exception:
-            return {}
+            bak = path.with_suffix(path.suffix + ".bak")
+            if bak.exists():
+                return json.loads(bak.read_text())
+            raise
     return {}
 
 
-def save_seen(path: Path, seen: Dict[str, str]) -> None:
+def save_seen(path: Path, seen: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(seen, indent=2))
+    if path.exists():
+        try:
+            shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
+        except Exception:
+            pass
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(seen, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def format_bulletin_alert(item: Dict[str, Any]) -> str:
-    fee_tag = "0 bps Maker (Taker fee ON)" if item.get("fees_enabled") else "0 bps Maker & Taker"
+    fe = item.get("fees_enabled")
+    fee_tag = "0 bps Maker (Taker fee ON)" if fe is True else ("0 bps Maker & Taker" if fe is False else "Fee regime unknown")
     blindspot_tag = "YES (Gamma API = None!)" if item.get("api_blindspot") else "Synced"
     return (
         f"[PolyRuleRadar] ON-CHAIN BULLETINBOARD CLARIFICATION\n"
@@ -48,70 +65,72 @@ def format_x_post(item: Dict[str, Any]) -> str:
     )
 
 
-def dispatch_alert(text: str) -> List[str]:
-    sent: List[str] = []
+def _post_webhook(url: str, payload_obj: dict) -> Tuple[bool, int, str]:
+    payload = json.dumps(payload_obj)
+    proc = subprocess.run(
+        [
+            "curl", "-sS", "--max-time", "10",
+            "-H", "Content-Type: application/json",
+            "-d", payload,
+            "-w", "\n%{http_code}",
+            url,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, 0, proc.stderr.strip()
+    parts = proc.stdout.rsplit("\n", 1)
+    body = parts[0] if len(parts) == 2 else ""
+    try:
+        code = int(parts[-1].strip())
+    except ValueError:
+        code = 0
+    return (200 <= code < 300), code, body
+
+
+def dispatch_alert(text: str) -> Dict[str, List[str]]:
+    """Send alert to configured channels and verify HTTP + channel-level JSON responses."""
+    delivered: List[str] = []
+    failed: List[str] = []
+
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN")
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID")
     if tg_token and tg_chat:
-        payload = json.dumps({"chat_id": tg_chat, "text": text, "disable_web_page_preview": True})
-        subprocess.run(
-            [
-                "curl", "-fsSL", "--max-time", "10",
-                "-H", "Content-Type: application/json",
-                "-d", payload,
-                f"https://api.telegram.org/bot{tg_token}/sendMessage",
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        ok, _, body = _post_webhook(
+            f"https://api.telegram.org/bot{tg_token}/sendMessage",
+            {"chat_id": tg_chat, "text": text, "disable_web_page_preview": True},
         )
-        sent.append("telegram")
+        biz_ok = False
+        if ok:
+            try:
+                biz_ok = bool(json.loads(body).get("ok"))
+            except Exception:
+                biz_ok = False
+        (delivered if biz_ok else failed).append("telegram")
 
     discord_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if discord_url:
-        payload = json.dumps({"content": text[:1950]})
-        subprocess.run(
-            [
-                "curl", "-fsSL", "--max-time", "10",
-                "-H", "Content-Type: application/json",
-                "-d", payload,
-                discord_url,
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        sent.append("discord")
+        ok, _, _ = _post_webhook(discord_url, {"content": text[:1950]})
+        (delivered if ok else failed).append("discord")
 
     feishu_url = os.environ.get("FEISHU_WEBHOOK_URL")
     if feishu_url:
-        payload = json.dumps({"msg_type": "text", "content": {"text": text}})
-        subprocess.run(
-            [
-                "curl", "-fsSL", "--max-time", "10",
-                "-H", "Content-Type: application/json",
-                "-d", payload,
-                feishu_url,
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        sent.append("feishu")
+        ok, _, body = _post_webhook(feishu_url, {"msg_type": "text", "content": {"text": text}})
+        biz_ok = False
+        if ok:
+            try:
+                j = json.loads(body)
+                biz_ok = (j.get("code") == 0) or (j.get("StatusCode") == 0)
+            except Exception:
+                biz_ok = False
+        (delivered if biz_ok else failed).append("feishu")
 
     slack_url = os.environ.get("SLACK_WEBHOOK_URL")
     if slack_url:
-        payload = json.dumps({"text": text})
-        subprocess.run(
-            [
-                "curl", "-fsSL", "--max-time", "10",
-                "-H", "Content-Type: application/json",
-                "-d", payload,
-                slack_url,
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        sent.append("slack")
-    return sent
+        ok, _, body = _post_webhook(slack_url, {"text": text})
+        biz_ok = ok and body.strip().lower() == "ok"
+        (delivered if biz_ok else failed).append("slack")
+
+    return {"delivered": delivered, "failed": failed}

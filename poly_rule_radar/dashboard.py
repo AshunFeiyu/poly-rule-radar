@@ -33,8 +33,14 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
 
     blindspot_cards = []
     for item in blindspots[:12]:
-        bs_badge = "<span class='badge hot'>API BLINDSPOT</span>" if item.get("api_blindspot") else "<span class='badge muted-b'>SYNCED</span>"
-        fee_txt = "Maker 0 bps / Taker 5% dyn" if item.get("fees_enabled") else "0 bps BOTH"
+        bs_val = item.get("api_blindspot")
+        bs_badge = (
+            "<span class='badge hot'>API BLINDSPOT</span>"
+            if bs_val is True
+            else ("<span class='badge muted-b'>SYNCED</span>" if bs_val is False else "<span class='badge warn'>API UNKNOWN</span>")
+        )
+        fe = item.get("fees_enabled")
+        fee_txt = "Maker 0 bps / Taker dynamic" if fe is True else ("0 bps BOTH" if fe is False else "Unknown")
         blindspot_cards.append(
             f"<div class='card'>"
             f"<div class='card-head'><div>{bs_badge} <span class='badge'>{esc(item.get('uma_status') or 'active')}</span> "
@@ -50,7 +56,8 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
 
     dispute_rows = []
     for d in disputes[:12]:
-        fee_label = "0 bps Maker / 5% Taker" if d.get("fees_enabled") else "0 bps"
+        fe = d.get("fees_enabled")
+        fee_label = "Maker 0 bps / Taker dynamic" if fe is True else ("0 bps" if fe is False else "Unknown")
         dispute_rows.append(
             f"<tr>"
             f"<td><span class='badge warn'>{esc(str(d.get('uma_status', '')).upper())}</span></td>"
@@ -112,7 +119,7 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
 
   <section class="stats">
     <div class="stat"><div class="k">Core Technical Moat</div><div class="v">Polygon Direct RPC</div><div class="muted">Catches clarifications hidden from Gamma API</div></div>
-    <div class="stat"><div class="k">Live Verified Proof</div><div class="v pos">+10.95% in 90m</div><div class="muted">Market #7023983 NO: $0.685 → $0.760</div></div>
+    <div class="stat"><div class="k">Historical Paper Case</div><div class="v pos">+10.95% (90m)</div><div class="muted">2026-11-27 #7023983 paper mark $0.685 → $0.760</div></div>
     <div class="stat"><div class="k">On-Chain Clarifications</div><div class="v">{len(blindspots)}</div><div class="muted">Non-sports active BulletinBoard alerts</div></div>
     <div class="stat"><div class="k">Active UMA Disputes</div><div class="v">{len(disputes)}</div><div class="muted">Filtered by volume &amp; Maker 0-bps EV</div></div>
   </section>
