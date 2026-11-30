@@ -120,8 +120,8 @@ def load_ledger() -> List[Dict[str, Any]]:
             continue
         try:
             data = json.loads(candidate.read_text())
-            if not isinstance(data, list):
-                raise ValueError(f"Expected JSON list in {candidate}, got {type(data).__name__}")
+            if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+                raise ValueError(f"Expected JSON list of dicts in {candidate}")
             return data
         except Exception as exc:
             last_err = exc
@@ -139,8 +139,11 @@ def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -
                 prices = parse_json_field(m.get("outcomePrices")) or []
                 if len(prices) == 2:
                     mark = float(prices[0]) if item["side"].upper() == "YES" else float(prices[1])
-                    item["current_price"] = round(mark, 4)
-                    item["mtm_pnl_pct"] = round(((mark - item["entry_price"]) / item["entry_price"]) * 100.0, 2)
+                    if not (math.isfinite(mark) and 0.0 <= mark <= 1.0):
+                        item["mark_stale"] = True
+                    else:
+                        item["current_price"] = round(mark, 4)
+                        item["mtm_pnl_pct"] = round(((mark - item["entry_price"]) / item["entry_price"]) * 100.0, 2)
                 else:
                     item["mark_stale"] = True
             except Exception:
