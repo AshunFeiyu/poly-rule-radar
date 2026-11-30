@@ -1,6 +1,7 @@
 """Gamma API, CLOB orderbook depth, dynamic taker fee, and binary Kelly EV engine."""
 
 import json
+import math
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -145,6 +146,10 @@ def fetch_top_disputed_markets_strict(pages: int = 4, limit: int = 100) -> Tuple
                     all_ok = False
                     continue
                 p_yes = float(prices[0])
+                p_no = float(prices[1])
+                if not (math.isfinite(p_yes) and math.isfinite(p_no) and 0.0 <= p_yes <= 1.0 and 0.0 <= p_no <= 1.0):
+                    all_ok = False
+                    continue
                 liq = float(m.get("liquidityNum") or 0)
                 v24 = float(m.get("volume24hr") or 0)
                 if 0.03 <= p_yes <= 0.97 and (v24 >= 2000 or liq >= 5000):

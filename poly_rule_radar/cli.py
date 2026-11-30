@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -110,15 +111,21 @@ def _merge_legacy_delivered(seen: Dict[str, Any], qid: str, ts: int, dedup_key: 
 
 
 def load_ledger() -> List[Dict[str, Any]]:
-    if LEDGER_PATH.exists():
+    bak = LEDGER_PATH.with_suffix(LEDGER_PATH.suffix + ".bak")
+    if not LEDGER_PATH.exists() and not bak.exists():
+        return []
+    last_err = None
+    for candidate in (LEDGER_PATH, bak):
+        if not candidate.exists():
+            continue
         try:
-            return json.loads(LEDGER_PATH.read_text())
-        except Exception:
-            bak = LEDGER_PATH.with_suffix(LEDGER_PATH.suffix + ".bak")
-            if bak.exists():
-                return json.loads(bak.read_text())
-            raise
-    return []
+            data = json.loads(candidate.read_text())
+            if not isinstance(data, list):
+                raise ValueError(f"Expected JSON list in {candidate}, got {type(data).__name__}")
+            return data
+        except Exception as exc:
+            last_err = exc
+    raise ValueError(f"Corrupt paper ledger {LEDGER_PATH} (and backup): {last_err}")
 
 
 def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -> List[Dict[str, Any]]:
@@ -375,7 +382,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 raw_rate = fs.get("rate")
                 if raw_rate is not None:
                     rate_f = float(raw_rate)
-                    if rate_f != rate_f or rate_f < 0:
+                    if not math.isfinite(rate_f) or rate_f < 0:
                         raise ValueError(f"Invalid feeSchedule.rate: {raw_rate!r}")
                     fee_rate_val = rate_f
                 else:
@@ -454,7 +461,12 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                     print(f"[WARN DELIVERY FAILED] id={item['market_id']} failed={res['failed']} (queued in pending_alerts.json)")
                 else:
                     pending_alerts.pop(dedup_key, None)
-            seen[dedup_key] = rec
+                seen[dedup_key] = rec
+                # Persist immediately per dispatched alert so an exception on a later alert NEVER loses delivery state (fixes P1 #15)!
+                save_seen(SEEN_PATH, seen)
+                save_seen(PENDING_ALERTS_PATH, pending_alerts)
+            else:
+                seen[dedup_key] = rec
 
     bulletin_alerts.sort(key=lambda x: (x["v24"], x["update_ts"]), reverse=True)
     save_seen(SEEN_PATH, seen)
