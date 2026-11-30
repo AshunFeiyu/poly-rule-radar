@@ -31,6 +31,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Restore Radar State Cache (seen_events, cursor, pending_alerts & backups)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            state/seen_events.json
+            state/seen_events.json.bak
+            state/cursor.json
+            state/cursor.json.bak
+            state/pending_alerts.json
+            state/pending_alerts.json.bak
+          key: radar-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            radar-state-
+
       - name: Run Live Polygon BulletinBoard & UMA Dispute Scan
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -38,6 +52,19 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
           python3 run_radar.py scan --lookback 80000
+
+      - name: Save Radar State Cache (always persists state even if later deploy fails)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            state/seen_events.json
+            state/seen_events.json.bak
+            state/cursor.json
+            state/cursor.json.bak
+            state/pending_alerts.json
+            state/pending_alerts.json.bak
+          key: radar-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
