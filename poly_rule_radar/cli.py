@@ -1,6 +1,7 @@
 """CLI runner for PolyRuleRadar (scan, demo, watch)."""
 
 import argparse
+import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -8,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .alerts import dispatch_alert, format_bulletin_alert, format_x_post, load_seen, save_seen
+from .alerts import configured_channels, dispatch_alert, format_bulletin_alert, format_x_post, load_seen, save_seen
 from .dashboard import render_dashboard_html, render_rss_feed
 from .market_data import (
     curl_json,
@@ -40,12 +41,10 @@ PARENT_DATA_DIR = ROOT.parent / "data"
 
 
 def _load_cursor() -> int:
-    if CURSOR_PATH.exists():
-        try:
-            return int(json.loads(CURSOR_PATH.read_text()).get("last_scanned_block", 0))
-        except Exception:
-            return 0
-    return 0
+    try:
+        return int(load_seen(CURSOR_PATH).get("last_scanned_block", 0))
+    except Exception:
+        return 0
 
 
 def _save_cursor(block_num: int) -> None:
@@ -54,7 +53,13 @@ def _save_cursor(block_num: int) -> None:
 
 def load_ledger() -> List[Dict[str, Any]]:
     if LEDGER_PATH.exists():
-        return json.loads(LEDGER_PATH.read_text())
+        try:
+            return json.loads(LEDGER_PATH.read_text())
+        except Exception:
+            bak = LEDGER_PATH.with_suffix(LEDGER_PATH.suffix + ".bak")
+            if bak.exists():
+                return json.loads(bak.read_text())
+            raise
     return []
 
 
@@ -62,6 +67,7 @@ def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -
     updated = []
     for row in ledger:
         item = dict(row)
+        item["mark_stale"] = False
         if live_fetch and item.get("status") == "OPEN":
             try:
                 m = curl_json(f"{GAMMA_BASE}/markets/{item['market_id']}", timeout=12)
@@ -70,8 +76,10 @@ def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -
                     mark = float(prices[0]) if item["side"].upper() == "YES" else float(prices[1])
                     item["current_price"] = round(mark, 4)
                     item["mtm_pnl_pct"] = round(((mark - item["entry_price"]) / item["entry_price"]) * 100.0, 2)
+                else:
+                    item["mark_stale"] = True
             except Exception:
-                pass
+                item["mark_stale"] = True
         else:
             if item.get("current_price") and item.get("entry_price"):
                 item["mtm_pnl_pct"] = round(
@@ -178,12 +186,16 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
     rpc = PolygonRPC()
     latest_block = rpc.block_number()
     cursor_block = _load_cursor()
-    # Use persisted cursor if available (capped to max 120k blocks backfill), else lookback_blocks
+    scan_gap_blocks = 0
     if cursor_block > 0 and cursor_block < latest_block:
-        from_block = max(1, min(latest_block - lookback_blocks, cursor_block + 1), latest_block - 120000)
+        raw_from = min(latest_block - lookback_blocks, cursor_block + 1)
+        clamped_from = max(1, raw_from, latest_block - 120000)
+        if clamped_from > cursor_block + 1:
+            scan_gap_blocks = clamped_from - (cursor_block + 1)
+        from_block = clamped_from
     else:
         from_block = max(1, latest_block - lookback_blocks)
-    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, cursor={cursor_block})")
+    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, cursor={cursor_block}, gap={scan_gap_blocks})")
 
     logs = rpc.get_bulletin_logs(from_block, latest_block, UMA_CTF_ADAPTER)
     by_qid: Dict[str, List[Dict[str, Any]]] = {}
@@ -239,6 +251,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             txt = upd["update"]
             if "All markets associated with event" in txt and "will refer to" in txt:
                 continue
+            fs = gm.get("feeSchedule") or {}
             item = {
                 "market_id": gm.get("id"),
                 "question": gm.get("question") or qd["ancillaryData"][:100],
@@ -246,6 +259,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 "v24": float(gm.get("volume24hr") or 0),
                 "uma_status": gm.get("umaResolutionStatus"),
                 "fees_enabled": gm.get("feesEnabled"),
+                "fee_rate": fs.get("rate") if gm.get("feesEnabled") else (0.0 if gm.get("feesEnabled") is False else None),
                 "gamma_clarifications": gm.get("clarifications"),
                 "api_blindspot": (gm.get("clarifications") is None) if gm else None,
                 "yes_bid": yes_b.get("bid"),
@@ -258,14 +272,17 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             }
             bulletin_alerts.append(item)
 
-            # P1 #15 fix: Separate discovered vs delivered; ONLY mark delivered when webhook confirms success!
-            dedup_key = f"{qid}:{upd['timestamp']}"
+            # Content-hashed key prevents same-second collisions; retry ONLY missing/failed channels!
+            txt_hash = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:12]
+            dedup_key = f"{qid}:{upd['timestamp']}:{txt_hash}"
             rec = seen.get(dedup_key)
             if not isinstance(rec, dict):
                 rec = {"discovered_utc": item["update_utc"], "delivered": []}
-            if send_alerts and item["v24"] >= 1000 and not rec.get("delivered"):
+            want_channels = configured_channels()
+            missing_channels = [c for c in want_channels if c not in rec.get("delivered", [])]
+            if send_alerts and item["v24"] >= 1000 and missing_channels:
                 msg = format_bulletin_alert(item)
-                res = dispatch_alert(msg)
+                res = dispatch_alert(msg, only_channels=missing_channels)
                 if res["delivered"]:
                     rec["delivered"] = sorted(set(rec.get("delivered", []) + res["delivered"]))
                     new_delivered_count += 1
@@ -317,14 +334,15 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
     active_disputes.sort(key=lambda x: x["v24"], reverse=True)
 
     ledger = update_ledger_marks(load_ledger(), live_fetch=True)
-    LEDGER_PATH.write_text(json.dumps(ledger, indent=2))
+    save_seen(LEDGER_PATH, ledger)
 
     snapshot = {
         "mode": "live",
         "scanned_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
         "latest_block": latest_block,
-        "scan_complete": failed_markets == 0,
+        "scan_complete": (failed_markets == 0 and scan_gap_blocks == 0),
         "failed_markets": failed_markets,
+        "scan_gap_blocks": scan_gap_blocks,
         "paper_ledger": ledger,
         "bulletin_alerts": bulletin_alerts,
         "active_disputes": active_disputes,

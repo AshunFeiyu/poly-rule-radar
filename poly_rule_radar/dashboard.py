@@ -19,12 +19,13 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
         pnl = row.get("mtm_pnl_pct")
         pnl_cls = "pos" if (pnl is not None and pnl >= 0) else "neg"
         pnl_txt = f"{pnl:+.2f}%" if pnl is not None else "-"
+        stale_tag = " <span class='badge warn'>STALE</span>" if row.get("mark_stale") else ""
         ledger_rows.append(
             f"<tr>"
             f"<td><span class='badge {esc(row.get('status_badge', 'live'))}'>{esc(row.get('status', 'OPEN'))}</span></td>"
             f"<td><strong>{esc(row.get('market_id'))}</strong><br><span class='muted'>{esc(row.get('title'))}</span></td>"
             f"<td>{esc(row.get('side'))} @ ${row.get('entry_price', 0):.4f}</td>"
-            f"<td>${row.get('current_price', 0):.4f}</td>"
+            f"<td>${row.get('current_price', 0):.4f}{stale_tag}</td>"
             f"<td class='{pnl_cls}'><strong>{pnl_txt}</strong></td>"
             f"<td>{esc(row.get('ev_r_txt'))}</td>"
             f"<td class='muted'>{esc(row.get('thesis'))}</td>"
@@ -40,7 +41,13 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
             else ("<span class='badge muted-b'>SYNCED</span>" if bs_val is False else "<span class='badge warn'>API UNKNOWN</span>")
         )
         fe = item.get("fees_enabled")
-        fee_txt = "Maker 0 bps / Taker dynamic" if fe is True else ("0 bps BOTH" if fe is False else "Unknown")
+        fr = item.get("fee_rate")
+        if fe is True:
+            fee_txt = f"Maker 0 bps / Taker {float(fr)*100:.1f}% dyn" if fr is not None else "Maker 0 bps / Taker dynamic"
+        elif fe is False:
+            fee_txt = "0 bps BOTH"
+        else:
+            fee_txt = "Unknown"
         blindspot_cards.append(
             f"<div class='card'>"
             f"<div class='card-head'><div>{bs_badge} <span class='badge'>{esc(item.get('uma_status') or 'active')}</span> "
@@ -68,6 +75,13 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
             f"<td>{esc(d.get('no_bid'))} / {esc(d.get('no_ask'))}</td>"
             f"<td class='muted'>{fee_label}</td>"
             f"</tr>"
+        )
+
+    scan_warn = ""
+    if snapshot.get("scan_complete") is False:
+        scan_warn = (
+            f"<div style='background:rgba(251,191,36,0.12);border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin-bottom:18px;font-size:13px;color:var(--amber);'>"
+            f"Partial Scan Warning: failed_markets={esc(snapshot.get('failed_markets', 0))}, scan_gap_blocks={esc(snapshot.get('scan_gap_blocks', 0))}.</div>"
         )
 
     return f"""<!DOCTYPE html>
@@ -116,7 +130,7 @@ def render_dashboard_html(snapshot: Dict[str, Any]) -> str:
     </div>
     <div class="sub">Polygon Block <code>#{latest_block}</code> · Updated <code>{scanned_at}</code></div>
   </header>
-
+  {scan_warn}
   <section class="stats">
     <div class="stat"><div class="k">Core Technical Moat</div><div class="v">Polygon Direct RPC</div><div class="muted">Catches clarifications hidden from Gamma API</div></div>
     <div class="stat"><div class="k">Historical Paper Case</div><div class="v pos">+10.95% (90m)</div><div class="muted">2026-11-27 #7023983 paper mark $0.685 → $0.760</div></div>

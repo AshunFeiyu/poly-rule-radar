@@ -4,8 +4,22 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def configured_channels() -> List[str]:
+    ch: List[str] = []
+    if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+        ch.append("telegram")
+    if os.environ.get("DISCORD_WEBHOOK_URL"):
+        ch.append("discord")
+    if os.environ.get("FEISHU_WEBHOOK_URL"):
+        ch.append("feishu")
+    if os.environ.get("SLACK_WEBHOOK_URL"):
+        ch.append("slack")
+    return ch
 
 
 def load_seen(path: Path) -> Dict[str, Any]:
@@ -22,14 +36,14 @@ def load_seen(path: Path) -> Dict[str, Any]:
     return {}
 
 
-def save_seen(path: Path, seen: Dict[str, Any]) -> None:
+def save_seen(path: Path, seen: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
             shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
         except Exception:
             pass
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     with open(tmp, "w") as f:
         json.dump(seen, f, indent=2)
         f.flush()
@@ -90,14 +104,15 @@ def _post_webhook(url: str, payload_obj: dict) -> Tuple[bool, int, str]:
     return (200 <= code < 300), code, body
 
 
-def dispatch_alert(text: str) -> Dict[str, List[str]]:
-    """Send alert to configured channels and verify HTTP + channel-level JSON responses."""
+def dispatch_alert(text: str, only_channels: Optional[List[str]] = None) -> Dict[str, List[str]]:
+    """Send alert to configured (or specified subset of) channels and verify HTTP + business responses."""
     delivered: List[str] = []
     failed: List[str] = []
+    allow = set(only_channels) if only_channels is not None else None
 
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN")
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID")
-    if tg_token and tg_chat:
+    if tg_token and tg_chat and (allow is None or "telegram" in allow):
         ok, _, body = _post_webhook(
             f"https://api.telegram.org/bot{tg_token}/sendMessage",
             {"chat_id": tg_chat, "text": text, "disable_web_page_preview": True},
@@ -111,12 +126,12 @@ def dispatch_alert(text: str) -> Dict[str, List[str]]:
         (delivered if biz_ok else failed).append("telegram")
 
     discord_url = os.environ.get("DISCORD_WEBHOOK_URL")
-    if discord_url:
+    if discord_url and (allow is None or "discord" in allow):
         ok, _, _ = _post_webhook(discord_url, {"content": text[:1950]})
         (delivered if ok else failed).append("discord")
 
     feishu_url = os.environ.get("FEISHU_WEBHOOK_URL")
-    if feishu_url:
+    if feishu_url and (allow is None or "feishu" in allow):
         ok, _, body = _post_webhook(feishu_url, {"msg_type": "text", "content": {"text": text}})
         biz_ok = False
         if ok:
@@ -128,7 +143,7 @@ def dispatch_alert(text: str) -> Dict[str, List[str]]:
         (delivered if biz_ok else failed).append("feishu")
 
     slack_url = os.environ.get("SLACK_WEBHOOK_URL")
-    if slack_url:
+    if slack_url and (allow is None or "slack" in allow):
         ok, _, body = _post_webhook(slack_url, {"text": text})
         biz_ok = ok and body.strip().lower() == "ok"
         (delivered if biz_ok else failed).append("slack")
