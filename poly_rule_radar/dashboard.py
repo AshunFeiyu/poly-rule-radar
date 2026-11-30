@@ -1,5 +1,6 @@
 """Static dark-mode interactive HTML dashboard generator for PolyRuleRadar."""
 
+import hashlib
 import html
 from typing import Any, Dict, List
 
@@ -170,7 +171,8 @@ def render_rss_feed(snapshot: Dict[str, Any], site_url: str = "https://polymarke
     for it in snapshot.get("bulletin_alerts", [])[:20]:
         title = html.escape(f"[BulletinBoard] {it.get('question', '')} (id={it.get('market_id')})")
         link = html.escape(f"https://polymarket.com/market/{it.get('slug', '')}" if it.get("slug") else site_url)
-        guid = html.escape(f"bulletin-{it.get('market_id')}-{it.get('update_ts')}")
+        txt_hash = hashlib.sha256(str(it.get("update_text", "")).encode("utf-8")).hexdigest()[:12]
+        guid = html.escape(f"bulletin-{it.get('market_id')}-{it.get('update_ts')}-{txt_hash}")
         desc = html.escape(
             f"API Blindspot={it.get('api_blindspot')} | Vol24h=${float(it.get('v24') or 0):,.0f} | "
             f"YES={it.get('yes_bid')}/{it.get('yes_ask')} | Update ({it.get('update_utc')}): {it.get('update_text', '')[:500]}"

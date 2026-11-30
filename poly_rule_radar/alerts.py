@@ -23,17 +23,21 @@ def configured_channels() -> List[str]:
 
 
 def load_seen(path: Path) -> Dict[str, Any]:
-    if path.exists():
+    bak = path.with_suffix(path.suffix + ".bak")
+    if not path.exists() and not bak.exists():
+        return {}
+    last_err: Optional[Exception] = None
+    for candidate in (path, bak):
+        if not candidate.exists():
+            continue
         try:
-            data = json.loads(path.read_text())
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            bak = path.with_suffix(path.suffix + ".bak")
-            if bak.exists():
-                return json.loads(bak.read_text())
-            raise
-    return {}
+            data = json.loads(candidate.read_text())
+            if not isinstance(data, dict):
+                raise ValueError(f"Expected JSON dict in {candidate}, got {type(data).__name__}")
+            return data
+        except Exception as exc:
+            last_err = exc
+    raise ValueError(f"Corrupt state file {path} (and backup): {last_err}")
 
 
 def save_seen(path: Path, seen: object) -> None:
@@ -54,7 +58,12 @@ def save_seen(path: Path, seen: object) -> None:
 def format_bulletin_alert(item: Dict[str, Any]) -> str:
     fe = item.get("fees_enabled")
     fee_tag = "0 bps Maker (Taker fee ON)" if fe is True else ("0 bps Maker & Taker" if fe is False else "Fee regime unknown")
-    blindspot_tag = "YES (Gamma API = None!)" if item.get("api_blindspot") else "Synced"
+    bs = item.get("api_blindspot")
+    blindspot_tag = (
+        "YES (Gamma API = None!)"
+        if bs is True
+        else ("Synced" if bs is False else "UNKNOWN (Gamma lookup unavailable)")
+    )
     return (
         f"[PolyRuleRadar] ON-CHAIN BULLETINBOARD CLARIFICATION\n"
         f"Market: {item['question']} (id={item['market_id']})\n"

@@ -15,8 +15,10 @@ from .market_data import (
     curl_json,
     fetch_clob_book,
     fetch_top_disputed_markets,
+    fetch_top_disputed_markets_strict,
     GAMMA_BASE,
     lookup_market_by_qid,
+    lookup_market_by_qid_strict,
     parse_json_field,
 )
 from .onchain import (
@@ -33,22 +35,60 @@ STATE_DIR = ROOT / "state"
 DIST_DIR = ROOT / "dist"
 SEEN_PATH = STATE_DIR / "seen_events.json"
 CURSOR_PATH = STATE_DIR / "cursor.json"
+PENDING_ALERTS_PATH = STATE_DIR / "pending_alerts.json"
 LEDGER_PATH = STATE_DIR / "paper_ledger.json"
 SNAPSHOT_PATH = DIST_DIR / "latest_snapshot.json"
 HTML_PATH = DIST_DIR / "index.html"
 RSS_PATH = DIST_DIR / "feed.xml"
 PARENT_DATA_DIR = ROOT.parent / "data"
+MAX_ALERT_RETRY_ATTEMPTS = 10
+
+
+def _load_cursor_state() -> Dict[str, int]:
+    """Load cursor & unresolved gap metadata; fail loudly on corrupt primary+backup instead of resetting to 0."""
+    data = load_seen(CURSOR_PATH)
+    if not data:
+        return {"last_scanned_block": 0, "unresolved_gap_blocks": 0}
+    raw_blk = data.get("last_scanned_block", 0)
+    raw_gap = data.get("unresolved_gap_blocks", 0)
+    if not isinstance(raw_blk, int) or isinstance(raw_blk, bool) or raw_blk < 0:
+        raise ValueError(f"Invalid last_scanned_block in cursor.json: {raw_blk!r}")
+    if not isinstance(raw_gap, int) or isinstance(raw_gap, bool) or raw_gap < 0:
+        raise ValueError(f"Invalid unresolved_gap_blocks in cursor.json: {raw_gap!r}")
+    return {"last_scanned_block": raw_blk, "unresolved_gap_blocks": raw_gap}
 
 
 def _load_cursor() -> int:
-    try:
-        return int(load_seen(CURSOR_PATH).get("last_scanned_block", 0))
-    except Exception:
-        return 0
+    return _load_cursor_state()["last_scanned_block"]
 
 
-def _save_cursor(block_num: int) -> None:
-    save_seen(CURSOR_PATH, {"last_scanned_block": block_num})
+def _save_cursor(block_num: int, unresolved_gap_blocks: int = 0) -> None:
+    save_seen(
+        CURSOR_PATH,
+        {"last_scanned_block": int(block_num), "unresolved_gap_blocks": int(max(0, unresolved_gap_blocks))},
+    )
+
+
+def _merge_legacy_delivered(seen: Dict[str, Any], qid: str, ts: int, dedup_key: str) -> Dict[str, Any]:
+    """Backward-compatible dedup migration: honor legacy 'qid:timestamp' entries without re-alerting."""
+    rec = seen.get(dedup_key)
+    delivered: List[str] = []
+    discovered_utc = ""
+    if isinstance(rec, dict):
+        delivered.extend(c for c in rec.get("delivered", []) if isinstance(c, str))
+        discovered_utc = str(rec.get("discovered_utc", ""))
+
+    legacy_key = f"{qid}:{ts}"
+    legacy = seen.get(legacy_key)
+    if isinstance(legacy, dict):
+        delivered.extend(c for c in legacy.get("delivered", []) if isinstance(c, str))
+        if not discovered_utc:
+            discovered_utc = str(legacy.get("discovered_utc", ""))
+    elif legacy is True:
+        # Very old boolean seen schema -> treat all currently configured channels as already delivered
+        delivered.extend(configured_channels())
+
+    return {"discovered_utc": discovered_utc, "delivered": sorted(set(delivered))}
 
 
 def load_ledger() -> List[Dict[str, Any]]:
@@ -182,10 +222,12 @@ def run_demo() -> Dict[str, Any]:
 
 
 def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dict[str, Any]:
-    """Run cursor-backed Polygon BulletinBoard + UMA dispute scan with per-market fault isolation."""
+    """Run cursor-backed Polygon BulletinBoard + UMA dispute scan with per-market fault isolation & persistent retry queue."""
     rpc = PolygonRPC()
     latest_block = rpc.block_number()
-    cursor_block = _load_cursor()
+    cursor_state = _load_cursor_state()
+    cursor_block = cursor_state["last_scanned_block"]
+    prev_unresolved_gap = cursor_state["unresolved_gap_blocks"]
     scan_gap_blocks = 0
     if cursor_block > 0 and cursor_block < latest_block:
         raw_from = min(latest_block - lookback_blocks, cursor_block + 1)
@@ -195,7 +237,46 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
         from_block = clamped_from
     else:
         from_block = max(1, latest_block - lookback_blocks)
-    print(f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, cursor={cursor_block}, gap={scan_gap_blocks})")
+    total_unresolved_gap = prev_unresolved_gap + scan_gap_blocks
+    print(
+        f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, "
+        f"cursor={cursor_block}, gap={scan_gap_blocks}, cumulative_gap={total_unresolved_gap})"
+    )
+
+    seen = load_seen(SEEN_PATH)
+    pending_alerts = load_seen(PENDING_ALERTS_PATH)
+    new_delivered_count = 0
+
+    # Drain persistent pending retry queue first (ensures failed alerts retry even after leaving RPC lookback window)
+    if send_alerts and pending_alerts:
+        want_channels = configured_channels()
+        for pkey in list(pending_alerts.keys()):
+            entry = pending_alerts.get(pkey)
+            if not isinstance(entry, dict):
+                pending_alerts.pop(pkey, None)
+                continue
+            rec = seen.get(pkey)
+            if not isinstance(rec, dict):
+                rec = {"discovered_utc": str(entry.get("discovered_utc", "")), "delivered": []}
+            missing = [c for c in entry.get("missing_channels", []) if c in want_channels and c not in rec.get("delivered", [])]
+            if not missing:
+                pending_alerts.pop(pkey, None)
+                continue
+            attempts = int(entry.get("attempts", 0))
+            if attempts >= MAX_ALERT_RETRY_ATTEMPTS:
+                continue
+            res = dispatch_alert(str(entry.get("msg", "")), only_channels=missing)
+            if res["delivered"]:
+                rec["delivered"] = sorted(set(rec.get("delivered", []) + res["delivered"]))
+                seen[pkey] = rec
+                new_delivered_count += 1
+            still_missing = [c for c in missing if c not in res["delivered"]]
+            if not still_missing:
+                pending_alerts.pop(pkey, None)
+            else:
+                entry["missing_channels"] = still_missing
+                entry["attempts"] = attempts + 1
+                pending_alerts[pkey] = entry
 
     logs = rpc.get_bulletin_logs(from_block, latest_block, UMA_CTF_ADAPTER)
     by_qid: Dict[str, List[Dict[str, Any]]] = {}
@@ -204,9 +285,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
         owner = "0x" + lg["topics"][2][-40:].lower()
         by_qid.setdefault(qid, []).append({"block": int(lg["blockNumber"], 16), "owner": owner})
 
-    seen = load_seen(SEEN_PATH)
     bulletin_alerts: List[Dict[str, Any]] = []
-    new_delivered_count = 0
     failed_markets = 0
 
     for qid, posts in by_qid.items():
@@ -230,14 +309,23 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
         if not upds:
             continue
 
-        gm = lookup_market_by_qid(qid) or {}
-        if gm.get("closed"):
-            continue
-        prices = parse_json_field(gm.get("outcomePrices")) or []
-        if len(prices) >= 2 and (float(prices[0]) >= 0.99 or float(prices[0]) <= 0.01):
+        # Per-market Gamma lookup + numeric parsing inside fault-isolated try/except
+        try:
+            gm_opt, gamma_ok = lookup_market_by_qid_strict(qid)
+            if not gamma_ok:
+                failed_markets += 1
+            gm = gm_opt or {}
+            if gm.get("closed"):
+                continue
+            prices = parse_json_field(gm.get("outcomePrices")) or []
+            if len(prices) >= 2 and (float(prices[0]) >= 0.99 or float(prices[0]) <= 0.01):
+                continue
+            v24_val = float(gm.get("volume24hr") or 0)
+            toks = parse_json_field(gm.get("clobTokenIds")) or []
+        except Exception:
+            failed_markets += 1
             continue
 
-        toks = parse_json_field(gm.get("clobTokenIds")) or []
         yes_b, no_b = {}, {}
         if len(toks) == 2:
             try:
@@ -256,7 +344,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 "market_id": gm.get("id"),
                 "question": gm.get("question") or qd["ancillaryData"][:100],
                 "slug": gm.get("slug", ""),
-                "v24": float(gm.get("volume24hr") or 0),
+                "v24": v24_val,
                 "uma_status": gm.get("umaResolutionStatus"),
                 "fees_enabled": gm.get("feesEnabled"),
                 "fee_rate": fs.get("rate") if gm.get("feesEnabled") else (0.0 if gm.get("feesEnabled") is False else None),
@@ -272,12 +360,12 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             }
             bulletin_alerts.append(item)
 
-            # Content-hashed key prevents same-second collisions; retry ONLY missing/failed channels!
+            # Content-hashed key with legacy 'qid:ts' migration; retry ONLY missing/failed channels!
             txt_hash = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:12]
             dedup_key = f"{qid}:{upd['timestamp']}:{txt_hash}"
-            rec = seen.get(dedup_key)
-            if not isinstance(rec, dict):
-                rec = {"discovered_utc": item["update_utc"], "delivered": []}
+            rec = _merge_legacy_delivered(seen, qid, upd["timestamp"], dedup_key)
+            if not rec["discovered_utc"]:
+                rec["discovered_utc"] = item["update_utc"]
             want_channels = configured_channels()
             missing_channels = [c for c in want_channels if c not in rec.get("delivered", [])]
             if send_alerts and item["v24"] >= 1000 and missing_channels:
@@ -287,17 +375,30 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                     rec["delivered"] = sorted(set(rec.get("delivered", []) + res["delivered"]))
                     new_delivered_count += 1
                     print(f"[DELIVERED] id={item['market_id']} v24=${item['v24']:,.0f} channels={res['delivered']}")
-                if res["failed"]:
-                    print(f"[WARN DELIVERY FAILED] id={item['market_id']} failed={res['failed']} (will retry next scan)")
+                still_missing = [c for c in missing_channels if c not in res["delivered"]]
+                if still_missing:
+                    pending_alerts[dedup_key] = {
+                        "discovered_utc": rec["discovered_utc"],
+                        "msg": msg,
+                        "missing_channels": still_missing,
+                        "attempts": int((pending_alerts.get(dedup_key) or {}).get("attempts", 0)) + 1,
+                    }
+                    print(f"[WARN DELIVERY FAILED] id={item['market_id']} failed={res['failed']} (queued in pending_alerts.json)")
+                else:
+                    pending_alerts.pop(dedup_key, None)
             seen[dedup_key] = rec
 
     bulletin_alerts.sort(key=lambda x: (x["v24"], x["update_ts"]), reverse=True)
     save_seen(SEEN_PATH, seen)
+    save_seen(PENDING_ALERTS_PATH, pending_alerts)
     if failed_markets == 0:
-        _save_cursor(latest_block)
+        _save_cursor(latest_block, unresolved_gap_blocks=total_unresolved_gap)
+    elif total_unresolved_gap > prev_unresolved_gap:
+        # Preserve cursor_block (do NOT skip failed markets), but persist newly detected gap
+        _save_cursor(cursor_block, unresolved_gap_blocks=total_unresolved_gap)
 
-    # Active high-volume UMA disputes
-    raw_disputes = fetch_top_disputed_markets(pages=4, limit=100)
+    # Active high-volume UMA disputes (propagate Gamma failure into scan_complete!)
+    raw_disputes, gamma_disputes_ok = fetch_top_disputed_markets_strict(pages=4, limit=100)
     active_disputes: List[Dict[str, Any]] = []
     tok_map: Dict[str, Dict[str, Any]] = {}
     tids = []
@@ -340,9 +441,11 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
         "mode": "live",
         "scanned_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"),
         "latest_block": latest_block,
-        "scan_complete": (failed_markets == 0 and scan_gap_blocks == 0),
+        "scan_complete": (failed_markets == 0 and total_unresolved_gap == 0 and gamma_disputes_ok),
         "failed_markets": failed_markets,
-        "scan_gap_blocks": scan_gap_blocks,
+        "scan_gap_blocks": total_unresolved_gap,
+        "gamma_disputes_ok": gamma_disputes_ok,
+        "pending_retries": len(pending_alerts),
         "paper_ledger": ledger,
         "bulletin_alerts": bulletin_alerts,
         "active_disputes": active_disputes,

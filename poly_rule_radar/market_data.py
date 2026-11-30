@@ -99,41 +99,58 @@ def binary_kelly_ev(
     }
 
 
-def lookup_market_by_qid(qid: str) -> Optional[Dict[str, Any]]:
+def lookup_market_by_qid_strict(qid: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Returns (market_dict_or_None, gamma_fetch_ok) so callers never mistake network failures for missing markets."""
     try:
         res = curl_json(f"{GAMMA_BASE}/markets?question_ids={qid}", timeout=12)
-        if isinstance(res, list) and res:
-            return res[0]
+        if isinstance(res, list):
+            return (res[0] if res else None), True
+        return None, False
     except Exception:
-        pass
-    return None
+        return None, False
 
 
-def fetch_top_disputed_markets(pages: int = 4, limit: int = 100) -> List[Dict[str, Any]]:
+def lookup_market_by_qid(qid: str) -> Optional[Dict[str, Any]]:
+    gm, _ = lookup_market_by_qid_strict(qid)
+    return gm
+
+
+def fetch_top_disputed_markets_strict(pages: int = 4, limit: int = 100) -> Tuple[List[Dict[str, Any]], bool]:
     disputed: List[Dict[str, Any]] = []
     seen = set()
+    all_ok = True
     for page in range(pages):
         url = f"{GAMMA_BASE}/markets?active=true&closed=false&order=volume24hr&ascending=false&limit={limit}&offset={page * limit}"
         try:
             batch = curl_json(url, timeout=18)
         except Exception:
+            all_ok = False
             break
         if not batch:
             break
         for m in batch:
-            mid = m.get("id")
-            if mid in seen:
+            try:
+                mid = m.get("id")
+                if mid in seen:
+                    continue
+                seen.add(mid)
+                ust = m.get("umaResolutionStatus")
+                if ust not in ("disputed", "proposed"):
+                    continue
+                prices = parse_json_field(m.get("outcomePrices")) or []
+                if len(prices) != 2:
+                    continue
+                p_yes = float(prices[0])
+                liq = float(m.get("liquidityNum") or 0)
+                v24 = float(m.get("volume24hr") or 0)
+                if 0.03 <= p_yes <= 0.97 and (v24 >= 2000 or liq >= 5000):
+                    disputed.append(m)
+            except Exception:
+                all_ok = False
                 continue
-            seen.add(mid)
-            ust = m.get("umaResolutionStatus")
-            if ust not in ("disputed", "proposed"):
-                continue
-            prices = parse_json_field(m.get("outcomePrices")) or []
-            if len(prices) != 2:
-                continue
-            p_yes = float(prices[0])
-            liq = float(m.get("liquidityNum") or 0)
-            v24 = float(m.get("volume24hr") or 0)
-            if 0.03 <= p_yes <= 0.97 and (v24 >= 2000 or liq >= 5000):
-                disputed.append(m)
+    return disputed, all_ok
+
+
+def fetch_top_disputed_markets(pages: int = 4, limit: int = 100) -> List[Dict[str, Any]]:
+    disputed, _ = fetch_top_disputed_markets_strict(pages=pages, limit=limit)
     return disputed

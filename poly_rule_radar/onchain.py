@@ -150,7 +150,7 @@ class PolygonRPC:
 
 
 MAX_ABI_BYTES = 65536
-MAX_ABI_UPDATES = 256
+MAX_ABI_UPDATES = 2048
 
 
 def decode_bytes_data(hex_data: str) -> str:
@@ -163,7 +163,7 @@ def decode_bytes_data(hex_data: str) -> str:
     if len(raw) < 64:
         raise ValueError(f"Truncated ABI bytes payload: {len(raw)} bytes")
     off = int.from_bytes(raw[0:32], "big")
-    if off < 32 or off > len(raw) - 32:
+    if off < 32 or (off % 32) != 0 or off > len(raw) - 32:
         raise ValueError(f"Invalid ABI bytes offset: {off}")
     length = int.from_bytes(raw[off : off + 32], "big")
     if length > MAX_ABI_BYTES or off + 32 + length > len(raw):
@@ -179,7 +179,7 @@ def decode_question(raw: bytes) -> Dict[str, Any]:
     resolved, paused, reset, refund = [bool(w) for w in words[5:9]]
     creator = "0x" + raw[10 * 32 + 12 : 11 * 32].hex()
     off = words[11]
-    if off < 12 * 32 or off > len(raw) - 32:
+    if off < 12 * 32 or (off % 32) != 0 or off > len(raw) - 32:
         raise ValueError(f"Invalid ancillaryData offset in questions(): {off}")
     alen = int.from_bytes(raw[off : off + 32], "big")
     if alen > MAX_ABI_BYTES or off + 32 + alen > len(raw):
@@ -206,7 +206,7 @@ def decode_updates(raw: bytes) -> List[Dict[str, Any]]:
     if len(raw) < 64:
         raise ValueError(f"Truncated getUpdates() ABI output: {len(raw)} bytes")
     arr_off = int.from_bytes(raw[0:32], "big")
-    if arr_off < 32 or arr_off > len(raw) - 32:
+    if arr_off < 32 or (arr_off % 32) != 0 or arr_off > len(raw) - 32:
         raise ValueError(f"Invalid array offset in getUpdates(): {arr_off}")
     n = int.from_bytes(raw[arr_off : arr_off + 32], "big")
     if n > MAX_ABI_UPDATES:
@@ -218,12 +218,12 @@ def decode_updates(raw: bytes) -> List[Dict[str, Any]]:
     for i in range(n):
         elem_rel = int.from_bytes(raw[base + i * 32 : base + (i + 1) * 32], "big")
         ep = base + elem_rel
-        if elem_rel < n * 32 or ep + 64 > len(raw):
+        if elem_rel < n * 32 or (elem_rel % 32) != 0 or ep + 64 > len(raw):
             raise ValueError(f"Invalid element offset in getUpdates()[{i}]: {elem_rel}")
         ts = int.from_bytes(raw[ep : ep + 32], "big")
         upd_rel = int.from_bytes(raw[ep + 32 : ep + 64], "big")
         up = ep + upd_rel
-        if upd_rel < 64 or up + 32 > len(raw):
+        if upd_rel < 64 or (upd_rel % 32) != 0 or up + 32 > len(raw):
             raise ValueError(f"Invalid update bytes offset in getUpdates()[{i}]: {upd_rel}")
         ulen = int.from_bytes(raw[up : up + 32], "big")
         if ulen > MAX_ABI_BYTES or up + 32 + ulen > len(raw):
