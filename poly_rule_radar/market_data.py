@@ -142,7 +142,7 @@ def fetch_top_disputed_markets_strict(pages: int = 4, limit: int = 100) -> Tuple
                 if ust not in ("disputed", "proposed"):
                     continue
                 prices = parse_json_field(m.get("outcomePrices"))
-                if not isinstance(prices, list) or len(prices) != 2:
+                if not isinstance(prices, list) or len(prices) != 2 or any(isinstance(p, bool) or p is None for p in prices):
                     all_ok = False
                     continue
                 p_yes = float(prices[0])

@@ -179,21 +179,25 @@ def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -
                 m = curl_json(f"{GAMMA_BASE}/markets/{item['market_id']}", timeout=12)
                 prices = parse_json_field(m.get("outcomePrices")) or []
                 if len(prices) == 2 and isinstance(item.get("side"), str) and item["side"].upper() in ("YES", "NO"):
-                    mark = float(prices[0]) if item["side"].upper() == "YES" else float(prices[1])
-                    if not (math.isfinite(mark) and 0.0 <= mark <= 1.0):
+                    raw_mark = prices[0] if item["side"].upper() == "YES" else prices[1]
+                    if isinstance(raw_mark, bool) or raw_mark is None:
                         item["mark_stale"] = True
                     else:
-                        item["current_price"] = round(mark, 4)
-                        if ep_ok:
-                            pnl = round(((mark - float(item["entry_price"])) / float(item["entry_price"])) * 100.0, 2)
-                            if math.isfinite(pnl):
-                                item["mtm_pnl_pct"] = pnl
+                        mark = float(raw_mark)
+                        if not (math.isfinite(mark) and 0.0 <= mark <= 1.0):
+                            item["mark_stale"] = True
+                        else:
+                            item["current_price"] = round(mark, 4)
+                            if ep_ok:
+                                pnl = round(((mark - float(item["entry_price"])) / float(item["entry_price"])) * 100.0, 2)
+                                if math.isfinite(pnl):
+                                    item["mtm_pnl_pct"] = pnl
+                                else:
+                                    item["mark_stale"] = True
+                                    item["mtm_pnl_pct"] = None
                             else:
                                 item["mark_stale"] = True
                                 item["mtm_pnl_pct"] = None
-                        else:
-                            item["mark_stale"] = True
-                            item["mtm_pnl_pct"] = None
                 else:
                     item["mark_stale"] = True
             except Exception:
