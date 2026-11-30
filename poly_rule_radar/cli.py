@@ -110,6 +110,40 @@ def _merge_legacy_delivered(seen: Dict[str, Any], qid: str, ts: int, dedup_key: 
     return {"discovered_utc": discovered_utc, "delivered": sorted(set(delivered))}
 
 
+def _is_valid_prob(val: Any, *, allow_zero: bool = True, allow_one: bool = True) -> bool:
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    f = float(val)
+    if not math.isfinite(f):
+        return False
+    lo_ok = (f >= 0.0) if allow_zero else (f > 0.0)
+    hi_ok = (f <= 1.0) if allow_one else (f < 1.0)
+    return lo_ok and hi_ok
+
+
+def _validate_ledger_row(row: Any) -> None:
+    if not isinstance(row, dict):
+        raise ValueError("Ledger row must be a JSON object")
+    mid = row.get("market_id")
+    if not isinstance(mid, str) or not mid.strip():
+        raise ValueError(f"Ledger row missing valid market_id: {mid!r}")
+    side = row.get("side")
+    if not isinstance(side, str) or side.upper() not in ("YES", "NO"):
+        raise ValueError(f"Ledger row invalid side: {side!r}")
+    status = row.get("status")
+    if not isinstance(status, str) or not status.strip():
+        raise ValueError(f"Ledger row missing valid status: {status!r}")
+    if not _is_valid_prob(row.get("entry_price"), allow_zero=False, allow_one=False):
+        raise ValueError(f"Ledger row invalid entry_price: {row.get('entry_price')!r}")
+    if "current_price" in row and row["current_price"] is not None:
+        if not _is_valid_prob(row["current_price"], allow_zero=True, allow_one=True):
+            raise ValueError(f"Ledger row invalid current_price: {row['current_price']!r}")
+    if "mtm_pnl_pct" in row and row["mtm_pnl_pct"] is not None:
+        pnl = row["mtm_pnl_pct"]
+        if not isinstance(pnl, (int, float)) or isinstance(pnl, bool) or not math.isfinite(float(pnl)):
+            raise ValueError(f"Ledger row non-finite mtm_pnl_pct: {pnl!r}")
+
+
 def load_ledger() -> List[Dict[str, Any]]:
     bak = LEDGER_PATH.with_suffix(LEDGER_PATH.suffix + ".bak")
     if not LEDGER_PATH.exists() and not bak.exists():
@@ -120,8 +154,10 @@ def load_ledger() -> List[Dict[str, Any]]:
             continue
         try:
             data = json.loads(candidate.read_text())
-            if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            if not isinstance(data, list):
                 raise ValueError(f"Expected JSON list of dicts in {candidate}")
+            for row in data:
+                _validate_ledger_row(row)
             return data
         except Exception as exc:
             last_err = exc
@@ -133,26 +169,58 @@ def update_ledger_marks(ledger: List[Dict[str, Any]], live_fetch: bool = True) -
     for row in ledger:
         item = dict(row)
         item["mark_stale"] = False
+        ep_ok = _is_valid_prob(item.get("entry_price"), allow_zero=False, allow_one=False)
+        if not ep_ok:
+            item["mark_stale"] = True
+            item["mtm_pnl_pct"] = None
+
         if live_fetch and item.get("status") == "OPEN":
             try:
                 m = curl_json(f"{GAMMA_BASE}/markets/{item['market_id']}", timeout=12)
                 prices = parse_json_field(m.get("outcomePrices")) or []
-                if len(prices) == 2:
+                if len(prices) == 2 and isinstance(item.get("side"), str) and item["side"].upper() in ("YES", "NO"):
                     mark = float(prices[0]) if item["side"].upper() == "YES" else float(prices[1])
                     if not (math.isfinite(mark) and 0.0 <= mark <= 1.0):
                         item["mark_stale"] = True
                     else:
                         item["current_price"] = round(mark, 4)
-                        item["mtm_pnl_pct"] = round(((mark - item["entry_price"]) / item["entry_price"]) * 100.0, 2)
+                        if ep_ok:
+                            pnl = round(((mark - float(item["entry_price"])) / float(item["entry_price"])) * 100.0, 2)
+                            if math.isfinite(pnl):
+                                item["mtm_pnl_pct"] = pnl
+                            else:
+                                item["mark_stale"] = True
+                                item["mtm_pnl_pct"] = None
+                        else:
+                            item["mark_stale"] = True
+                            item["mtm_pnl_pct"] = None
                 else:
                     item["mark_stale"] = True
             except Exception:
                 item["mark_stale"] = True
         else:
-            if item.get("current_price") and item.get("entry_price"):
-                item["mtm_pnl_pct"] = round(
-                    ((item["current_price"] - item["entry_price"]) / item["entry_price"]) * 100.0, 2
-                )
+            cp_raw = item.get("current_price")
+            cp_ok = _is_valid_prob(cp_raw, allow_zero=True, allow_one=True)
+            if ep_ok and cp_ok:
+                pnl = round(((float(cp_raw) - float(item["entry_price"])) / float(item["entry_price"])) * 100.0, 2)
+                if math.isfinite(pnl):
+                    item["mtm_pnl_pct"] = pnl
+                else:
+                    item["mark_stale"] = True
+                    item["mtm_pnl_pct"] = None
+            else:
+                item["mark_stale"] = True
+                item["mtm_pnl_pct"] = None
+        # Final guard: never return NaN/Inf current_price or mtm_pnl_pct with mark_stale=False
+        cp_final = item.get("current_price")
+        if cp_final is not None and not _is_valid_prob(cp_final, allow_zero=True, allow_one=True):
+            item["mark_stale"] = True
+            item["current_price"] = None
+            item["mtm_pnl_pct"] = None
+        pnl_final = item.get("mtm_pnl_pct")
+        if pnl_final is not None and (not isinstance(pnl_final, (int, float)) or isinstance(pnl_final, bool) or not math.isfinite(float(pnl_final))):
+            item["mark_stale"] = True
+            item["mtm_pnl_pct"] = None
         updated.append(item)
     return updated
 
