@@ -160,20 +160,21 @@ def decode_bytes_data(hex_data: str) -> str:
     if len(body) % 2 != 0:
         raise ValueError("Odd-length hex data")
     raw = bytes.fromhex(body)
-    if len(raw) < 64:
-        raise ValueError(f"Truncated ABI bytes payload: {len(raw)} bytes")
+    if len(raw) < 64 or (len(raw) % 32) != 0:
+        raise ValueError(f"Truncated or unpadded ABI bytes payload: {len(raw)} bytes")
     off = int.from_bytes(raw[0:32], "big")
     if off < 32 or (off % 32) != 0 or off > len(raw) - 32:
         raise ValueError(f"Invalid ABI bytes offset: {off}")
     length = int.from_bytes(raw[off : off + 32], "big")
-    if length > MAX_ABI_BYTES or off + 32 + length > len(raw):
+    padded_len = ((length + 31) // 32) * 32
+    if length > MAX_ABI_BYTES or off + 32 + padded_len > len(raw):
         raise ValueError(f"Invalid/truncated ABI bytes length: {length}")
     return raw[off + 32 : off + 32 + length].decode("utf-8", errors="replace")
 
 
 def decode_question(raw: bytes) -> Dict[str, Any]:
-    if len(raw) < 12 * 32:
-        raise ValueError(f"Truncated questions() ABI output: {len(raw)} bytes")
+    if len(raw) < 12 * 32 or (len(raw) % 32) != 0:
+        raise ValueError(f"Truncated or unpadded questions() ABI output: {len(raw)} bytes")
     words = [int.from_bytes(raw[i * 32 : (i + 1) * 32], "big") for i in range(12)]
     req_ts, reward, bond, liveness, manual_ts = words[0:5]
     resolved, paused, reset, refund = [bool(w) for w in words[5:9]]
@@ -182,7 +183,8 @@ def decode_question(raw: bytes) -> Dict[str, Any]:
     if off < 12 * 32 or (off % 32) != 0 or off > len(raw) - 32:
         raise ValueError(f"Invalid ancillaryData offset in questions(): {off}")
     alen = int.from_bytes(raw[off : off + 32], "big")
-    if alen > MAX_ABI_BYTES or off + 32 + alen > len(raw):
+    padded_alen = ((alen + 31) // 32) * 32
+    if alen > MAX_ABI_BYTES or off + 32 + padded_alen > len(raw):
         raise ValueError(f"Invalid/truncated ancillaryData length: {alen}")
     adata = raw[off + 32 : off + 32 + alen].decode("utf-8", errors="replace")
     return {

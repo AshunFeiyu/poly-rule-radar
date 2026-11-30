@@ -140,8 +140,9 @@ def fetch_top_disputed_markets_strict(pages: int = 4, limit: int = 100) -> Tuple
                 ust = m.get("umaResolutionStatus")
                 if ust not in ("disputed", "proposed"):
                     continue
-                prices = parse_json_field(m.get("outcomePrices")) or []
-                if len(prices) != 2:
+                prices = parse_json_field(m.get("outcomePrices"))
+                if not isinstance(prices, list) or len(prices) != 2:
+                    all_ok = False
                     continue
                 p_yes = float(prices[0])
                 liq = float(m.get("liquidityNum") or 0)

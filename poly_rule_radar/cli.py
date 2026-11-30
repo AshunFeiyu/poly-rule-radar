@@ -61,6 +61,14 @@ def _load_cursor_state() -> Dict[str, Any]:
         raise ValueError(f"Invalid unresolved_gap_blocks in cursor.json: {raw_gap!r}")
     if not isinstance(raw_ranges, list):
         raise ValueError("Invalid recorded_gap_ranges in cursor.json")
+    for rng in raw_ranges:
+        if (
+            not isinstance(rng, list)
+            or len(rng) != 2
+            or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in rng)
+            or rng[0] > rng[1]
+        ):
+            raise ValueError(f"Invalid gap range entry in cursor.json: {rng!r}")
     return {"last_scanned_block": raw_blk, "unresolved_gap_blocks": raw_gap, "recorded_gap_ranges": raw_ranges}
 
 
@@ -310,6 +318,10 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 entry["missing_channels"] = still_missing
                 entry["attempts"] = attempts + 1
                 pending_alerts[pkey] = entry
+            # Persist per-item immediately so an exception on a subsequent item NEVER loses this delivery (fixes P1 #15)!
+            save_seen(SEEN_PATH, seen)
+            save_seen(PENDING_ALERTS_PATH, pending_alerts)
+            pending_mutated = False
         if pending_mutated:
             save_seen(SEEN_PATH, seen)
             save_seen(PENDING_ALERTS_PATH, pending_alerts)
@@ -359,7 +371,17 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             v24_val = float(gm.get("volume24hr") or 0)
             raw_fs = gm.get("feeSchedule")
             fs = raw_fs if isinstance(raw_fs, dict) else {}
-            fee_rate_val = fs.get("rate") if gm.get("feesEnabled") else (0.0 if gm.get("feesEnabled") is False else None)
+            if gm.get("feesEnabled"):
+                raw_rate = fs.get("rate")
+                if raw_rate is not None:
+                    rate_f = float(raw_rate)
+                    if rate_f != rate_f or rate_f < 0:
+                        raise ValueError(f"Invalid feeSchedule.rate: {raw_rate!r}")
+                    fee_rate_val = rate_f
+                else:
+                    fee_rate_val = None
+            else:
+                fee_rate_val = 0.0 if gm.get("feesEnabled") is False else None
             toks = parse_json_field(gm.get("clobTokenIds")) or []
         except Exception:
             failed_markets += 1
