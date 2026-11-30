@@ -44,28 +44,38 @@ PARENT_DATA_DIR = ROOT.parent / "data"
 MAX_ALERT_RETRY_ATTEMPTS = 10
 
 
-def _load_cursor_state() -> Dict[str, int]:
-    """Load cursor & unresolved gap metadata; fail loudly on corrupt primary+backup instead of resetting to 0."""
+def _load_cursor_state() -> Dict[str, Any]:
+    """Load cursor & unresolved gap metadata; fail loudly on corrupt or missing-field files instead of resetting to 0."""
+    bak = CURSOR_PATH.with_suffix(CURSOR_PATH.suffix + ".bak")
+    if not CURSOR_PATH.exists() and not bak.exists():
+        return {"last_scanned_block": 0, "unresolved_gap_blocks": 0, "recorded_gap_ranges": []}
     data = load_seen(CURSOR_PATH)
-    if not data:
-        return {"last_scanned_block": 0, "unresolved_gap_blocks": 0}
-    raw_blk = data.get("last_scanned_block", 0)
+    if "last_scanned_block" not in data:
+        raise ValueError("cursor.json missing required 'last_scanned_block' field")
+    raw_blk = data["last_scanned_block"]
     raw_gap = data.get("unresolved_gap_blocks", 0)
+    raw_ranges = data.get("recorded_gap_ranges", [])
     if not isinstance(raw_blk, int) or isinstance(raw_blk, bool) or raw_blk < 0:
         raise ValueError(f"Invalid last_scanned_block in cursor.json: {raw_blk!r}")
     if not isinstance(raw_gap, int) or isinstance(raw_gap, bool) or raw_gap < 0:
         raise ValueError(f"Invalid unresolved_gap_blocks in cursor.json: {raw_gap!r}")
-    return {"last_scanned_block": raw_blk, "unresolved_gap_blocks": raw_gap}
+    if not isinstance(raw_ranges, list):
+        raise ValueError("Invalid recorded_gap_ranges in cursor.json")
+    return {"last_scanned_block": raw_blk, "unresolved_gap_blocks": raw_gap, "recorded_gap_ranges": raw_ranges}
 
 
 def _load_cursor() -> int:
-    return _load_cursor_state()["last_scanned_block"]
+    return int(_load_cursor_state()["last_scanned_block"])
 
 
-def _save_cursor(block_num: int, unresolved_gap_blocks: int = 0) -> None:
+def _save_cursor(block_num: int, unresolved_gap_blocks: int = 0, recorded_gap_ranges: list = None) -> None:
     save_seen(
         CURSOR_PATH,
-        {"last_scanned_block": int(block_num), "unresolved_gap_blocks": int(max(0, unresolved_gap_blocks))},
+        {
+            "last_scanned_block": int(block_num),
+            "unresolved_gap_blocks": int(max(0, unresolved_gap_blocks)),
+            "recorded_gap_ranges": recorded_gap_ranges if recorded_gap_ranges is not None else [],
+        },
     )
 
 
@@ -226,18 +236,34 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
     rpc = PolygonRPC()
     latest_block = rpc.block_number()
     cursor_state = _load_cursor_state()
-    cursor_block = cursor_state["last_scanned_block"]
-    prev_unresolved_gap = cursor_state["unresolved_gap_blocks"]
+    cursor_block = int(cursor_state["last_scanned_block"])
+    prev_unresolved_gap = int(cursor_state["unresolved_gap_blocks"])
+    recorded_ranges = [tuple(r) for r in cursor_state.get("recorded_gap_ranges", []) if isinstance(r, (list, tuple)) and len(r) == 2]
     scan_gap_blocks = 0
+    new_gap_range = None
     if cursor_block > 0 and cursor_block < latest_block:
         raw_from = min(latest_block - lookback_blocks, cursor_block + 1)
         clamped_from = max(1, raw_from, latest_block - 120000)
         if clamped_from > cursor_block + 1:
             scan_gap_blocks = clamped_from - (cursor_block + 1)
+            new_gap_range = (cursor_block + 1, clamped_from - 1)
         from_block = clamped_from
     else:
         from_block = max(1, latest_block - lookback_blocks)
-    total_unresolved_gap = prev_unresolved_gap + scan_gap_blocks
+    # Deduplicate overlapping gap ranges so retrying after a failed scan NEVER double-counts (179,998 -> 359,996)!
+    if new_gap_range is not None:
+        merged_ranges = sorted(set(recorded_ranges + [new_gap_range]))
+        collapsed: List[List[int]] = []
+        for s_b, e_b in merged_ranges:
+            if collapsed and s_b <= collapsed[-1][1] + 1:
+                collapsed[-1][1] = max(collapsed[-1][1], e_b)
+            else:
+                collapsed.append([s_b, e_b])
+        recorded_gap_out = collapsed
+        total_unresolved_gap = max(prev_unresolved_gap, sum(e_b - s_b + 1 for s_b, e_b in collapsed))
+    else:
+        recorded_gap_out = [list(r) for r in recorded_ranges]
+        total_unresolved_gap = prev_unresolved_gap
     print(
         f"[scan] Polygon block #{latest_block} (scanning {from_block}..{latest_block}, "
         f"cursor={cursor_block}, gap={scan_gap_blocks}, cumulative_gap={total_unresolved_gap})"
@@ -246,14 +272,17 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
     seen = load_seen(SEEN_PATH)
     pending_alerts = load_seen(PENDING_ALERTS_PATH)
     new_delivered_count = 0
+    retried_this_run = set()
 
-    # Drain persistent pending retry queue first (ensures failed alerts retry even after leaving RPC lookback window)
+    # Drain persistent pending retry queue first AND persist immediately so subsequent RPC failure cannot cause duplicates!
     if send_alerts and pending_alerts:
         want_channels = configured_channels()
+        pending_mutated = False
         for pkey in list(pending_alerts.keys()):
             entry = pending_alerts.get(pkey)
             if not isinstance(entry, dict):
                 pending_alerts.pop(pkey, None)
+                pending_mutated = True
                 continue
             rec = seen.get(pkey)
             if not isinstance(rec, dict):
@@ -261,11 +290,15 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             missing = [c for c in entry.get("missing_channels", []) if c in want_channels and c not in rec.get("delivered", [])]
             if not missing:
                 pending_alerts.pop(pkey, None)
+                pending_mutated = True
                 continue
             attempts = int(entry.get("attempts", 0))
             if attempts >= MAX_ALERT_RETRY_ATTEMPTS:
+                retried_this_run.add(pkey)
                 continue
+            retried_this_run.add(pkey)
             res = dispatch_alert(str(entry.get("msg", "")), only_channels=missing)
+            pending_mutated = True
             if res["delivered"]:
                 rec["delivered"] = sorted(set(rec.get("delivered", []) + res["delivered"]))
                 seen[pkey] = rec
@@ -277,6 +310,9 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 entry["missing_channels"] = still_missing
                 entry["attempts"] = attempts + 1
                 pending_alerts[pkey] = entry
+        if pending_mutated:
+            save_seen(SEEN_PATH, seen)
+            save_seen(PENDING_ALERTS_PATH, pending_alerts)
 
     logs = rpc.get_bulletin_logs(from_block, latest_block, UMA_CTF_ADAPTER)
     by_qid: Dict[str, List[Dict[str, Any]]] = {}
@@ -321,6 +357,9 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             if len(prices) >= 2 and (float(prices[0]) >= 0.99 or float(prices[0]) <= 0.01):
                 continue
             v24_val = float(gm.get("volume24hr") or 0)
+            raw_fs = gm.get("feeSchedule")
+            fs = raw_fs if isinstance(raw_fs, dict) else {}
+            fee_rate_val = fs.get("rate") if gm.get("feesEnabled") else (0.0 if gm.get("feesEnabled") is False else None)
             toks = parse_json_field(gm.get("clobTokenIds")) or []
         except Exception:
             failed_markets += 1
@@ -339,7 +378,6 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             txt = upd["update"]
             if "All markets associated with event" in txt and "will refer to" in txt:
                 continue
-            fs = gm.get("feeSchedule") or {}
             item = {
                 "market_id": gm.get("id"),
                 "question": gm.get("question") or qd["ancillaryData"][:100],
@@ -347,7 +385,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 "v24": v24_val,
                 "uma_status": gm.get("umaResolutionStatus"),
                 "fees_enabled": gm.get("feesEnabled"),
-                "fee_rate": fs.get("rate") if gm.get("feesEnabled") else (0.0 if gm.get("feesEnabled") is False else None),
+                "fee_rate": fee_rate_val,
                 "gamma_clarifications": gm.get("clarifications"),
                 "api_blindspot": (gm.get("clarifications") is None) if gm else None,
                 "yes_bid": yes_b.get("bid"),
@@ -360,7 +398,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
             }
             bulletin_alerts.append(item)
 
-            # Content-hashed key with legacy 'qid:ts' migration; retry ONLY missing/failed channels!
+            # Content-hashed key with legacy 'qid:ts' migration; never bypass retry cap or double-retry in same run!
             txt_hash = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:12]
             dedup_key = f"{qid}:{upd['timestamp']}:{txt_hash}"
             rec = _merge_legacy_delivered(seen, qid, upd["timestamp"], dedup_key)
@@ -368,7 +406,15 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                 rec["discovered_utc"] = item["update_utc"]
             want_channels = configured_channels()
             missing_channels = [c for c in want_channels if c not in rec.get("delivered", [])]
-            if send_alerts and item["v24"] >= 1000 and missing_channels:
+            prev_attempts = int((pending_alerts.get(dedup_key) or {}).get("attempts", 0))
+            if (
+                send_alerts
+                and item["v24"] >= 1000
+                and missing_channels
+                and dedup_key not in retried_this_run
+                and prev_attempts < MAX_ALERT_RETRY_ATTEMPTS
+            ):
+                retried_this_run.add(dedup_key)
                 msg = format_bulletin_alert(item)
                 res = dispatch_alert(msg, only_channels=missing_channels)
                 if res["delivered"]:
@@ -381,7 +427,7 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
                         "discovered_utc": rec["discovered_utc"],
                         "msg": msg,
                         "missing_channels": still_missing,
-                        "attempts": int((pending_alerts.get(dedup_key) or {}).get("attempts", 0)) + 1,
+                        "attempts": prev_attempts + 1,
                     }
                     print(f"[WARN DELIVERY FAILED] id={item['market_id']} failed={res['failed']} (queued in pending_alerts.json)")
                 else:
@@ -392,10 +438,9 @@ def run_live_scan(lookback_blocks: int = 80000, send_alerts: bool = True) -> Dic
     save_seen(SEEN_PATH, seen)
     save_seen(PENDING_ALERTS_PATH, pending_alerts)
     if failed_markets == 0:
-        _save_cursor(latest_block, unresolved_gap_blocks=total_unresolved_gap)
-    elif total_unresolved_gap > prev_unresolved_gap:
-        # Preserve cursor_block (do NOT skip failed markets), but persist newly detected gap
-        _save_cursor(cursor_block, unresolved_gap_blocks=total_unresolved_gap)
+        _save_cursor(latest_block, unresolved_gap_blocks=total_unresolved_gap, recorded_gap_ranges=recorded_gap_out)
+    elif total_unresolved_gap > prev_unresolved_gap or recorded_gap_out != [list(r) for r in recorded_ranges]:
+        _save_cursor(cursor_block, unresolved_gap_blocks=total_unresolved_gap, recorded_gap_ranges=recorded_gap_out)
 
     # Active high-volume UMA disputes (propagate Gamma failure into scan_complete!)
     raw_disputes, gamma_disputes_ok = fetch_top_disputed_markets_strict(pages=4, limit=100)

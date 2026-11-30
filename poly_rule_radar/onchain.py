@@ -202,9 +202,9 @@ def decode_question(raw: bytes) -> Dict[str, Any]:
 
 def decode_updates(raw: bytes) -> List[Dict[str, Any]]:
     if not raw:
-        return []
-    if len(raw) < 64:
-        raise ValueError(f"Truncated getUpdates() ABI output: {len(raw)} bytes")
+        raise ValueError("Empty ABI output from getUpdates() (cannot distinguish empty list from RPC error)")
+    if len(raw) < 64 or (len(raw) % 32) != 0:
+        raise ValueError(f"Truncated or unpadded getUpdates() ABI output: {len(raw)} bytes")
     arr_off = int.from_bytes(raw[0:32], "big")
     if arr_off < 32 or (arr_off % 32) != 0 or arr_off > len(raw) - 32:
         raise ValueError(f"Invalid array offset in getUpdates(): {arr_off}")
@@ -226,7 +226,8 @@ def decode_updates(raw: bytes) -> List[Dict[str, Any]]:
         if upd_rel < 64 or (upd_rel % 32) != 0 or up + 32 > len(raw):
             raise ValueError(f"Invalid update bytes offset in getUpdates()[{i}]: {upd_rel}")
         ulen = int.from_bytes(raw[up : up + 32], "big")
-        if ulen > MAX_ABI_BYTES or up + 32 + ulen > len(raw):
+        padded_ulen = ((ulen + 31) // 32) * 32
+        if ulen > MAX_ABI_BYTES or up + 32 + padded_ulen > len(raw):
             raise ValueError(f"Invalid/truncated update bytes length in getUpdates()[{i}]: {ulen}")
         ubytes = raw[up + 32 : up + 32 + ulen]
         items.append({"timestamp": ts, "update": ubytes.decode("utf-8", errors="replace")})

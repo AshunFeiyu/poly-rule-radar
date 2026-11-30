@@ -126,6 +126,9 @@ def fetch_top_disputed_markets_strict(pages: int = 4, limit: int = 100) -> Tuple
         except Exception:
             all_ok = False
             break
+        if not isinstance(batch, list):
+            all_ok = False
+            break
         if not batch:
             break
         for m in batch:

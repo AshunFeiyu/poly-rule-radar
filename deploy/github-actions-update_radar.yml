@@ -41,7 +41,7 @@ jobs:
             state/cursor.json.bak
             state/pending_alerts.json
             state/pending_alerts.json.bak
-          key: radar-state-${{ github.run_id }}
+          key: radar-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             radar-state-
 
@@ -64,7 +64,7 @@ jobs:
             state/cursor.json.bak
             state/pending_alerts.json
             state/pending_alerts.json.bak
-          key: radar-state-${{ github.run_id }}
+          key: radar-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
